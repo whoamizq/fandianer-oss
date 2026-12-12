@@ -1,0 +1,150 @@
+{
+  "easycom": {
+    "autoscan": true,
+    "custom": {
+      "^fd-(.*)": "@/components/fd-$1/fd-$1.vue"
+    }
+  },
+  "pages": [
+    {
+      "path": "pages/login/index",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/home/index",
+      "style": {
+        "navigationStyle": "custom",
+        "enablePullDownRefresh": false
+      }
+    },
+    {
+      "path": "pages/family/index",
+      "style": {
+        "navigationBarTitleText": "我的家"
+      }
+    },
+    {
+      "path": "pages/order/confirm",
+      "style": {
+        "navigationBarTitleText": "确认这一餐"
+      }
+    },
+    {
+      "path": "pages/dish/list",
+      "style": {
+        "navigationBarTitleText": "菜谱"
+      }
+    },
+    {
+      "path": "pages/dish/detail",
+      "style": {
+        "navigationBarTitleText": "菜谱详情"
+      }
+    },
+    {
+      "path": "pages/dish/edit",
+      "style": {
+        "navigationBarTitleText": "编辑菜谱"
+      }
+    },
+    {
+      "path": "pages/shopping/index",
+      "style": {
+        "navigationBarTitleText": "采购清单"
+      }
+    },
+    {
+      "path": "pages/cook/index",
+      "style": {
+        "navigationStyle": "custom",
+        "disableScroll": true
+      }
+    },
+    {
+      "path": "pages/cook/finish",
+      "style": {
+        "navigationBarTitleText": "这一餐完成"
+      }
+    },
+    {
+      "path": "pages/record/index",
+      "style": {
+        "navigationBarTitleText": "记录",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/record/detail",
+      "style": {
+        "navigationBarTitleText": "这一餐"
+      }
+    },
+    {
+      "path": "pages/record/week",
+      "style": {
+        "navigationBarTitleText": "这周"
+      }
+    },
+    {
+      "path": "pages/setting/index",
+      "style": {
+        "navigationBarTitleText": "我的"
+      }
+    },
+    {
+      "path": "pages/setting/taste",
+      "style": {
+        "navigationBarTitleText": "忌口与辣度"
+      }
+    },
+    {
+      "path": "pages/cook/manual",
+      "style": {
+        "navigationBarTitleText": "补录一次"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "饭点儿",
+    "navigationBarBackgroundColor": "#FFF8F0",
+    "backgroundColor": "#FFF8F0",
+    "backgroundColorTop": "#FFF8F0",
+    "backgroundColorBottom": "#FFF8F0"
+  },
+  "tabBar": {
+    "color": "#8F959E",
+    "selectedColor": "#FF7A45",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/home/index",
+        "text": "今天",
+        "iconPath": "static/tab/home.png",
+        "selectedIconPath": "static/tab/home-on.png"
+      },
+      {
+        "pagePath": "pages/shopping/index",
+        "text": "清单",
+        "iconPath": "static/tab/list.png",
+        "selectedIconPath": "static/tab/list-on.png"
+      },
+      {
+        "pagePath": "pages/record/index",
+        "text": "记录",
+        "iconPath": "static/tab/record.png",
+        "selectedIconPath": "static/tab/record-on.png"
+      },
+      {
+        "pagePath": "pages/setting/index",
+        "text": "我的",
+        "iconPath": "static/tab/mine.png",
+        "selectedIconPath": "static/tab/mine-on.png"
+      }
+    ]
+  }
+}

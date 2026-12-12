@@ -1,0 +1,33 @@
+{
+  "name": "饭点儿",
+  "appid": "",
+  "description": "家庭菜单与采购协作小程序",
+  "versionName": "0.1.2",
+  "versionCode": "102",
+  "uniStatistics": { "enable": false },
+  "transformPx": false,
+  "app-plus": {
+    "usingComponents": true,
+    "nvueStyleCompiler": "uni-app",
+    "compilerVersion": 3
+  },
+  "quickapp": {},
+  "mp-weixin": {
+    "appid": "",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "minified": true
+    },
+    "usingComponents": true,
+    "lazyCodeLoading": "requiredComponents",
+    "permission": {},
+    "requiredPrivateInfos": []
+  },
+  "h5": {
+    "router": {
+      "mode": "hash"
+    }
+  },
+  "vueVersion": "3"
+}

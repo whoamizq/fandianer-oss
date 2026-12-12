@@ -1,0 +1,79 @@
+# 开发指南
+
+先按 [README](../README.md) 启动项目。建议从实际订单开始调试，再阅读推荐算法或定时任务。
+
+## 环境与登录
+
+| 用途 | 前端开发配置 | 服务端 |
+| --- | --- | --- |
+| 只看页面 | 无需配置 | 不需要 |
+| 本机联调 | `VITE_USE_MOCK=false`，`VITE_MOCK_LOGIN=true` | `dev`，使用本地模拟身份 |
+| 调试微信登录 | 上述两项都设为 `false`，使用小程序端 | 配置 `WX_APPID` 和 `WX_SECRET`，同时设置 `APP_WX_MOCK_ENABLED=false` |
+| 发行构建 | 两个模拟开关强制关闭 | `prod`，使用真实微信登录 |
+
+前端开发变量写入 `miniapp/.env.development.local`，修改后重启开发服务器。H5 默认通过 Vite 把 `/api` 转发至本机 8080，小程序默认请求 `http://127.0.0.1:8080`。自定义地址用 `VITE_API_BASE_URL`，填写服务根地址，不加 `/api`。客户端变量对用户可见，禁止填写 AppSecret。
+
+开发版小程序默认使用 `mock_demo1`。验证协作时，可在第二个独立会话的微信开发者工具控制台执行 `wx.setStorageSync('fd_mock_code', 'mock_demo2')`，退出再登录，使用第一个成员生成的 6 位邀请码加入家庭。模拟身份只能用于隔离的开发环境，不要把开发服务暴露到公网。
+
+[Compose](../deploy/docker-compose.yml) 仅提供本地 MySQL 与 Redis。宿主机端口分别为 `13306` 和 `16379`，可通过 `MYSQL_PORT`、`REDIS_PORT` 覆盖。两个终端须使用相同变量。使用已有服务时，还可配置 `MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `REDIS_HOST`。开发库固定为 `fandianer`，请使用独立的空实例或专用数据库。
+
+手动初始化时，按编号在 MySQL 8 上执行 [01 至 09](../sql/)，客户端字符集选 utf8mb4。只对空库做全量初始化。已有数据卷重启时不会自动执行新增 SQL，升级前备份后仅应用缺少的迁移。特别注意，08 会将旧数据中的 0 迁为 -1，重复执行会覆盖明确选择的「不辣」。
+
+## 第一个接口请求
+
+在本机开发环境用 PowerShell 运行。首次调用会创建一个演示账号和家庭，后续调用复用该身份。
+
+```powershell
+$api = 'http://127.0.0.1:8080/api/app'
+$login = Invoke-RestMethod "$api/auth/login" -Method Post -ContentType 'application/json' -Body '{"code":"mock_tutorial"}'
+if ($login.code -ne 0) { throw $login.msg }
+$headers = @{ 'fandianer-token' = $login.data.token }
+if (-not $login.data.hasFamily) {
+    $family = Invoke-RestMethod "$api/family/create" -Headers $headers -Method Post -ContentType 'application/json' -Body '{"name":"Demo"}'
+    if ($family.code -ne 0) { throw $family.msg }
+}
+$dishes = Invoke-RestMethod "$api/dish/list?scope=2&pageSize=5" -Headers $headers
+if ($dishes.code -ne 0) { throw $dishes.msg }
+$dishes.data.list | Select-Object id, name, estimateMinutes
+```
+
+返回体遵循 `{ code, msg, data }`，其中 `code = 0` 表示请求成功，分页数据为 `{ total, list }`。小程序在 [request.js](../miniapp/src/utils/request.js) 统一携带令牌和解包。若接口文档可访问但登录失败，请先检查数据库与 Redis 连接。
+
+## 从页面跟到 SQL
+
+### 1. 选择菜品并点单
+
+在 [订单确认页](../miniapp/src/pages/order/confirm.vue) 选择份数，跟进 [API 封装](../miniapp/src/api/index.js) 的 `orderCreate` 和 [OrderService.create](../server/src/main/java/com/fandianer/app/service/OrderService.java)。
+
+请求 `POST /api/app/order/create`，例如 `{"mealType":1,"dishIds":[1],"servings":2}`。未指定日期时默认为当天。订单按家庭、日期、餐次和轮次区分。观察同餐待接单时追加菜品，以及完成后再点单时轮次的变化。
+
+### 2. 核对采购量
+
+[ShoppingService.rebuildWeek](../server/src/main/java/com/fandianer/app/service/ShoppingService.java) 从周一至周日的有效订单重算清单。菜谱用量按一人份标注，乘以订单份数后按食材和单位合并，过滤常备食材。修改订单份数后可对照以下两个接口。
+
+| 接口 | 核对内容 |
+| --- | --- |
+| `GET /api/app/shopping/meal?orderId=订单ID` | 本餐用量、对应的整周用量 |
+| `GET /api/app/shopping/list` | 本周汇总、分类与勾选状态 |
+
+### 3. 复现并发冲突
+
+从清单读取一个未勾选项的 `id` 和 `version`。向 `POST /api/app/shopping/check` 连续提交两次相同请求，例如 `{"id":42,"checkStatus":1,"version":3}`，将示例数字换成实际值。
+
+第一次应返回 `data.ok=true`，版本加一。第二次仍携带旧版本，[条件更新](../server/src/main/java/com/fandianer/domain/mapper/ShoppingItemMapper.java) 影响零行，响应中 `data.ok=false` 且 `data.item` 为最新状态。[采购页](../miniapp/src/pages/shopping/index.vue) 用它校正当前行。可独立运行 [ShoppingServiceTest](../server/src/test/java/com/fandianer/app/service/ShoppingServiceTest.java) 查看冲突和跨家庭访问的服务层测试。
+
+## 扩展示例
+
+给菜谱列表增加「最长烹饪时间」筛选，可以复用已有字段 `estimateMinutes`。
+
+1. 在 [DishController.list](../server/src/main/java/com/fandianer/app/controller/DishController.java) 增加可选整数参数 `maxMinutes`，拒绝非正数。
+2. 在 [DishService.list](../server/src/main/java/com/fandianer/app/service/DishService.java) 的分页条件中加入 `.le(maxMinutes != null, Dish::getEstimateMinutes, maxMinutes)`。保留家庭、模板和隐藏菜品的过滤条件。
+3. 在 [菜谱列表](../miniapp/src/pages/dish/list.vue) 传参，同步更新示例数据过滤逻辑。确认不传参数时结果不变、恰好等于阈值的菜品仍可见，且 `total` 在分页前计算。
+
+## 发布检查
+
+- 在 `miniapp/src/manifest.json` 的 `mp-weixin.appid` 配置自己的微信 AppID，勿将真实配置提交到公共仓库。顶层 `appid` 对应 DCloud 应用。配置微信合法域名并启用域名校验。
+- 将 HTTPS 服务根地址写入 `miniapp/.env.production.local` 的 `VITE_API_BASE_URL`。运行 `npm run build:mp-weixin`，导入 `dist/build/mp-weixin/`。发行包需要真实微信登录，H5 未提供独立的生产登录方案。
+- 服务端启用 `SPRING_PROFILES_ACTIVE=prod`，注入 `MYSQL_USER`、`MYSQL_PASSWORD`、`WX_APPID`、`WX_SECRET` 与 `PUBLIC_BASE_URL`。按部署环境配置 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DB`、`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`。图片地址使用可访问的 HTTPS 根地址，末尾不加斜杠。
+- 检查生产环境未启用模拟登录，网关仅开放必要的 API。生产配置关闭 Springdoc 文档生成，网关也应限制文档静态资源。公开读图路径 `/api/open/file/{key}` 不校验登录，持有链接即可读取。涉及私密图片时应加入授权或签名访问。
+- [FileStorage](../server/src/main/java/com/fandianer/storage/FileStorage.java) 默认使用 MySQL 保存图片，单文件限制 5 MB。替换存储时需实现该接口，并安排历史文件迁移或兼容读取。

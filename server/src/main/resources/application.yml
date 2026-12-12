@@ -1,0 +1,65 @@
+server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  application:
+    name: fandianer-server
+  profiles:
+    active: dev
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 10MB
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.fandianer.domain.entity
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      logic-delete-field: delFlag
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+sa-token:
+  # 前端请求头里带这个字段
+  token-name: fandianer-token
+  # 7 天
+  timeout: 604800
+  active-timeout: -1
+  is-concurrent: true
+  is-share: false
+  token-style: uuid
+  is-read-cookie: false
+  is-read-header: true
+  is-log: false
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+app:
+  wx:
+    # 不配置也能启动，本地用 mock 登录
+    appid: ${WX_APPID:}
+    secret: ${WX_SECRET:}
+    mock-enabled: false
+  storage:
+    # 首期图片直接存 MySQL（file_blob.data 是 LONGBLOB）
+    # 将来接对象存储：新增一个 FileStorage 实现并以 oss 为 type 激活即可
+    type: db
+    # 拼图片绝对地址用，上线换成 https 域名
+    public-base: ${PUBLIC_BASE_URL:http://127.0.0.1:8080}
+    max-size: 5242880

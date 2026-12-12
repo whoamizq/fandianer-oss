@@ -1,0 +1,35 @@
+server:
+  address: 127.0.0.1
+
+app:
+  wx:
+    mock-enabled: true
+
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13306}/fandianer?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:fandianer}
+    password: ${MYSQL_PASSWORD:fandianer_dev}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 3000
+      # 数据库没起来也允许启动，方便先看接口文档；生产环境删掉这行
+      initialization-fail-timeout: -1
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:16379}
+      database: 0
+      timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 4
+          max-idle: 2
+          min-idle: 0
+
+logging:
+  level:
+    com.fandianer: info
+    org.springframework.web: info

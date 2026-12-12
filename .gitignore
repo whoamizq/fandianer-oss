@@ -1,0 +1,47 @@
+# ===== Java / Maven =====
+server/target/
+*.class
+*.jar
+*.war
+!.mvn/wrapper/maven-wrapper.jar
+*.log
+logs/
+
+# ===== 小程序 =====
+miniapp/node_modules/
+miniapp/dist/
+miniapp/unpackage/
+miniapp/.hbuilderx/
+
+# ===== IDE =====
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+.vscode/
+!.vscode/extensions.json
+
+# ===== 系统 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== 运行时 / 本地配置 =====
+deploy/data/
+*.local.yml
+application-local.yml
+
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.patch
+project.private.config.json
+application-*.local.*
+
+# 本地协作配置
+AGENTS.md

@@ -1,0 +1,42 @@
+/* 饭点儿 设计令牌
+ * 全部写成 SCSS 变量，页面里直接 @import '@/uni.scss' 由 uni-app 自动注入
+ */
+
+/* 颜色 */
+$fd-primary: #FF7A45;
+$fd-primary-dark: #E85D2A;
+$fd-bg: #FFF8F0;
+$fd-card: #FFFFFF;
+$fd-text: #1F2329;
+$fd-text-sub: #646A73;
+$fd-text-weak: #8F959E;
+$fd-line: #F0F0F0;
+$fd-success: #34C759;
+$fd-warning: #FF9500;
+
+/* 带饭友好度三色 */
+$fd-good-bg: #E8F8EE;
+$fd-good-fg: #1F9254;
+$fd-fair-bg: #FFF4E5;
+$fd-fair-fg: #B26A00;
+$fd-poor-bg: #FDECEC;
+$fd-poor-fg: #C0392B;
+
+/* 沉浸页 */
+$fd-immersive-bg: #1A1A1A;
+$fd-immersive-num: #FFB020;
+
+/* 圆角 */
+$fd-radius-card: 24rpx;
+$fd-radius-btn: 16rpx;
+$fd-radius-tag: 8rpx;
+
+/* 间距（8 的倍数） */
+$fd-gap-xs: 8rpx;
+$fd-gap-sm: 16rpx;
+$fd-gap-md: 24rpx;
+$fd-gap-lg: 32rpx;
+$fd-gap-xl: 48rpx;
+
+/* 阴影 */
+$fd-shadow: 0 2rpx 12rpx rgba(0, 0, 0, 0.04);
