@@ -66,6 +66,7 @@
           <text class="row__name">{{ d.name }}</text>
           <view class="row__tags">
             <fd-tag v-if="dupNames[d.name.trim()] > 1" text="重名" type="warn" />
+            <fd-tag v-if="pickMode && d.template" text="公用" />
             <fd-tag :text="'带饭' + lunchText(d.lunchScore)" :type="lunchType(d.lunchScore)" />
             <fd-tag :text="d.estimateMinutes + '分钟'" />
             <fd-tag :text="meatText(d.meatType)" />
@@ -106,7 +107,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { onShow, onLoad } from '@dcloudio/uni-app'
-import { getDishList, orderAddDish, orderReplace, importDish, hideDish, showAllDishes, getHiddenDishCount, updateDishStatus } from '@/api'
+import { dedupeByName, getDishList, orderAddDish, orderReplace, importDish, hideDish, showAllDishes, getHiddenDishCount, updateDishStatus } from '@/api'
 
 const dishes = ref([])
 const loading = ref(false)
@@ -203,7 +204,7 @@ onShow(async () => {
     keyword.value = ''
     tab.value = 'mine'
   }
-  await load()
+  await load(addedId)
   if (!addedId) return
   pinToTop(addedId)
   if (orderMode.value && dishes.value.some((d) => d.id === addedId)
@@ -212,7 +213,7 @@ onShow(async () => {
   }
 })
 
-async function load() {
+async function load(addedId = 0) {
   loading.value = true
   try {
     // 模板菜 60 道 + 自己家的几道，一次拉够，省得再写滚动加载
@@ -229,7 +230,9 @@ async function load() {
     if (keyword.value.trim()) params.keyword = keyword.value.trim()
     const res = await getDishList(params)
     // 后端 PageResult 契约是 { total, list }
-    dishes.value = res?.list || []
+    const list = res?.list || []
+    // 管理页保留所有记录，仅在混合选菜时去重。
+    dishes.value = pickMode.value ? dedupeByName(list, addedId) : list
     if (onlyArchived.value) archivedCount.value = res?.total ?? 0
     else if (tab.value === 'mine') mineTotal.value = res?.total ?? 0
     else libTotal.value = res?.total ?? 0

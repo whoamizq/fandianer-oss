@@ -239,7 +239,7 @@ const segments = [
 ]
 
 const form = reactive({
-  id: 0,
+  id: null,
   name: '',
   coverUrl: '',
   lunchScore: 3,

@@ -16,6 +16,8 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -61,6 +63,33 @@ class DishServiceTest {
         assignId();
         dto.setAllowDuplicate(true);
         assertEquals(42L, service.save(dto));
+    }
+
+    @Test
+    void zeroIdFromLegacyClientCreatesNewDish() {
+        readyFamily();
+        assignId();
+        var dto = new DishSaveDTO();
+        dto.setId(0L);
+        dto.setName("番茄炒蛋");
+
+        assertEquals(42L, service.save(dto));
+        verify(dishes, never()).selectById(0L);
+    }
+
+    @Test
+    void recommendationsDeduplicateBeforeLimitAndPreferFamilyOnTie() {
+        when(context.familyId()).thenReturn(7L);
+        when(families.selectById(7L)).thenReturn(new Family());
+        var another = dish(2L, 0L);
+        another.setName("青椒肉丝");
+        when(dishes.selectList(any())).thenReturn(List.of(dish(1L, 0L), dish(42L, 7L), another));
+
+        var result = service.recommend(2, null);
+
+        assertEquals(2, result.size());
+        assertEquals(42L, result.get(0).id());
+        assertEquals("青椒肉丝", result.get(1).name());
     }
 
     @Test

@@ -151,8 +151,24 @@ export function familyInvite() {
 
 /* ------------------------------------------------------------ 菜谱 */
 
+// 同名优先家庭菜谱，保留首次出现的位置。随手记返回时优先显示刚保存的记录。
+export function dedupeByName(list, addedId = 0) {
+  const picked = new Map()
+  for (const dish of list) {
+    const key = dish.name?.trim() || dish.id
+    const current = picked.get(key)
+    if (!current || (current.template && !dish.template) || dish.id === addedId) {
+      picked.set(key, dish)
+    }
+  }
+  return [...picked.values()]
+}
+
 export function getRecommend(params = {}) {
-  if (USE_MOCK) return sleep(200).then(() => MOCK_DISHES.slice(0, 3))
+  if (USE_MOCK) {
+    return getDishList({ status: 1, pageSize: 200 }).then(({ list }) =>
+      dedupeByName(list).slice(0, params.limit || 3))
+  }
   return get('/api/app/dish/recommend', params)
 }
 

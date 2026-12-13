@@ -34,6 +34,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -239,8 +240,16 @@ public class DishService {
                 .filter(d -> mealBit == 0 || ((d.getMealTimeMask() == null ? 6 : d.getMealTimeMask()) & mealBit) != 0)
                 .toList();
 
-        return candidates.stream()
-                .sorted((a, b) -> Double.compare(score(b, recent7, recent3), score(a, recent7, recent3)))
+        // 先按推荐分排序，同分时优先家庭菜谱。在截取结果前按名称去重。
+        Map<String, Dish> byName = new LinkedHashMap<>();
+        candidates.stream()
+                .sorted((a, b) -> {
+                    int byScore = Double.compare(score(b, recent7, recent3), score(a, recent7, recent3));
+                    return byScore != 0 ? byScore : Boolean.compare(isTemplate(a), isTemplate(b));
+                })
+                .forEach(d -> byName.putIfAbsent(d.getName().trim(), d));
+
+        return byName.values().stream()
                 .limit(Math.max(1, limit))
                 .map(this::toItem)
                 .toList();
@@ -353,7 +362,8 @@ public class DishService {
         lockFamily(familyId);
 
         Dish target;
-        if (dto.getId() != null) {
+        // 兼容旧客户端用 0 或负数表示新增。
+        if (dto.getId() != null && dto.getId() > 0) {
             Dish existing = requireVisible(dto.getId(), familyId);
             if (isTemplate(existing)) {
                 // 改系统模板 = 给这个家庭复制一份，绝不污染别人的默认菜谱
