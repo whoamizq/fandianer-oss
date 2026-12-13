@@ -1,9 +1,11 @@
 package com.fandianer.app.service;
 
+import com.fandianer.app.dto.ShoppingAddDTO;
 import com.fandianer.app.dto.ShoppingCheckDTO;
 import com.fandianer.common.context.FamilyContext;
 import com.fandianer.common.exception.BizException;
 import com.fandianer.common.result.ResultCode;
+import com.fandianer.domain.entity.Ingredient;
 import com.fandianer.domain.entity.ShoppingItem;
 import com.fandianer.domain.mapper.IngredientMapper;
 import com.fandianer.domain.mapper.ShoppingItemMapper;
@@ -54,6 +56,21 @@ class ShoppingServiceTest {
 
         assertEquals(ResultCode.NOT_FOUND.getCode(), error.getCode());
         verify(items, never()).checkWithVersion(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void cannotAddPrivateIngredientFromAnotherFamily() {
+        when(context.familyId()).thenReturn(1L);
+        Ingredient other = new Ingredient();
+        other.setFamilyId(2L);
+        when(ingredients.selectById(7L)).thenReturn(other);
+        var dto = new ShoppingAddDTO();
+        dto.setIngredientId(7L);
+
+        var error = assertThrows(BizException.class, () -> service.addManual(dto));
+
+        assertEquals(ResultCode.NOT_FOUND.getCode(), error.getCode());
+        verifyNoInteractions(items);
     }
 
     private static ShoppingCheckDTO request() {

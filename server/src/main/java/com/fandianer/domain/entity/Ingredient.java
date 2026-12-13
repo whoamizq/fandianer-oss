@@ -18,6 +18,11 @@ public class Ingredient implements Serializable {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    /** 公用食材和本家庭创建的食材可用于菜谱及采购。 */
+    public boolean visibleTo(Long currentFamilyId) {
+        return familyId != null && (familyId == 0L || familyId.equals(currentFamilyId));
+    }
+
     /** 所属家庭，0 表示系统模板 */
     private Long familyId;
 

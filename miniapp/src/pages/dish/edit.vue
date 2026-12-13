@@ -15,7 +15,7 @@
         :maxlength="20"
         @input="onNameInput"
       />
-      <text v-if="quick" class="quicktip">只填个名字就能记下来，别的以后想补再补</text>
+      <text v-if="quick" class="quicktip">只填菜名即可保存，添加食材后可按份数生成采购清单。</text>
 
       <!-- 打名字的时候顺手查一下：别把同一道菜建两遍 -->
       <view v-if="sameList.length" class="same">
@@ -102,11 +102,11 @@
       </view>
     </view>
 
-    <!-- 食材 -->
-    <view v-if="!quick" class="card">
+    <!-- 随手记可选填食材，完整编辑时必填 -->
+    <view class="card">
       <view class="card__head">
         <text class="card__title">食材</text>
-        <text class="card__hint">{{ form.ingredients.length }} 样 · 按 1 人份填</text>
+        <text class="card__hint">{{ form.ingredients.length }} 样 · 按 1 人份填{{ quick ? ' · 选填' : '' }}</text>
       </view>
 
       <view v-for="(ing, i) in form.ingredients" :key="ing.ingredientId + '-' + i" class="ing">
@@ -127,7 +127,7 @@
     </view>
 
     <view class="fd-btn save" @tap="save()">{{ quick ? '保存菜谱' : '存下这道菜' }}</view>
-    <text class="hint">{{ quick ? '没填食材的菜不会自动进采购清单，做过两次再补也不迟' : '保存后可在点单页选择这道菜' }}</text>
+    <text class="hint">{{ quick ? '未填写的食材可以稍后补充' : '保存后可在点单页选择这道菜' }}</text>
 
     <!-- 食材选择弹层 -->
     <view v-if="pickerVisible" class="mask" @tap="closePicker">
@@ -136,12 +136,26 @@
           <text class="sheet__title">选食材</text>
           <text class="sheet__close" @tap="closePicker">✕</text>
         </view>
-        <scroll-view scroll-y class="sheet__body">
-          <view v-for="g in ingredientGroups" :key="g.category" class="group">
-            <text class="group__title">{{ g.name }}</text>
+
+        <view class="ingsearch">
+          <text class="ingsearch__icon">🔍</text>
+          <input
+            class="ingsearch__input"
+            v-model="ingKeyword"
+            placeholder="输入食材名称，如番茄或五花肉"
+            placeholder-class="ingsearch__ph"
+          />
+          <text v-if="ingKeyword" class="ingsearch__clear" @tap="ingKeyword = ''">✕</text>
+        </view>
+
+        <view v-if="loadingIngredients" class="ing__empty">正在加载食材…</view>
+        <view v-else-if="ingredientLoadFailed" class="ing__empty" @tap="loadIngredients">加载失败，点击重试</view>
+        <scroll-view v-else scroll-y class="sheet__body">
+          <!-- 搜索时合并分类展示匹配项 -->
+          <view v-if="ingKeyword.trim()" class="group">
             <view class="group__items">
               <view
-                v-for="ing in g.items"
+                v-for="ing in ingHits"
                 :key="ing.id"
                 class="pick"
                 :class="{ 'pick--on': hasIngredient(ing.id) }"
@@ -150,7 +164,47 @@
                 {{ ing.name }}
               </view>
             </view>
+
+            <!-- 未找到匹配项时，选择单位和可见范围后创建 -->
+            <view v-if="!ingHits.length" class="newing">
+              <text class="newing__tip">食材库里没有「{{ ingKeyword.trim() }}」</text>
+              <view class="newing__units">
+                <view
+                  v-for="u in UNITS"
+                  :key="u"
+                  class="chip chip--sm"
+                  :class="{ 'chip--on': newUnit === u }"
+                  @tap="newUnit = u"
+                >
+                  {{ u }}
+                </view>
+              </view>
+              <view class="newing__btns">
+                <view class="newing__btn newing__btn--main" @tap="createAndAdd(true)">
+                  添加到公用库
+                </view>
+                <view class="newing__btn" @tap="createAndAdd(false)">仅当前家庭</view>
+              </view>
+              <text class="newing__hint">公用食材对所有家庭可见，家庭食材仅当前家庭可见。</text>
+            </view>
           </view>
+
+          <template v-else>
+            <view v-for="g in ingredientGroups" :key="g.category" class="group">
+              <text class="group__title">{{ g.name }}</text>
+              <view class="group__items">
+                <view
+                  v-for="ing in g.items"
+                  :key="ing.id"
+                  class="pick"
+                  :class="{ 'pick--on': hasIngredient(ing.id) }"
+                  @tap="addIngredient(ing)"
+                >
+                  {{ ing.name }}
+                </view>
+              </view>
+            </view>
+          </template>
         </scroll-view>
       </view>
     </view>
@@ -160,7 +214,7 @@
 <script setup>
 import { ref, reactive, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
-import { getDishDetail, saveDish, getIngredientList, getDishList, orderAddDish, importDish, USE_MOCK } from '@/api'
+import { getDishDetail, saveDish, getIngredientList, createIngredient, getDishList, orderAddDish, importDish, USE_MOCK } from '@/api'
 import { uploadFile, mediaUrl } from '@/utils/request'
 
 const TASTES = ['下饭', '清淡', '酸甜', '香辣', '汤水']
@@ -258,8 +312,14 @@ const form = reactive({
 
 const allIngredients = ref([])
 const pickerVisible = ref(false)
+const loadingIngredients = ref(false)
+const ingredientLoadFailed = ref(false)
+const ingKeyword = ref('')
+const UNITS = ['克', '个', '把', '勺', '毫升']
+const newUnit = ref('克')
+const creating = ref(false)
 const saving = ref(false)
-// 快速模式：只想把今天的菜记下来，不想填一张表。默认值直接顶上（午+晚、30 分钟、炒）
+// 随手记模式使用默认餐次和烹饪参数，食材选填。
 const quick = ref(false)
 // 保留列表、多选和加菜入口的返回上下文。
 const backTo = ref('')
@@ -287,6 +347,13 @@ const ingredientGroups = computed(() => {
     .map((c) => ({ category: c, name: CATEGORY[c] || '其他', items: map[c] }))
 })
 
+// 按名称筛选食材，最多展示 30 条
+const ingHits = computed(() => {
+  const kw = ingKeyword.value.trim()
+  if (!kw) return []
+  return allIngredients.value.filter((i) => (i.name || '').includes(kw)).slice(0, 30)
+})
+
 onLoad(async (q) => {
   quick.value = q.quick === '1' && !q.id
   backTo.value = q.back || ''
@@ -295,17 +362,23 @@ onLoad(async (q) => {
     uni.setNavigationBarTitle({ title: '随手记一道' })
     // 使用搜索词预填菜名
     if (q.name) form.name = decodeURIComponent(q.name)
-    // 不拉食材库：这一步就不问食材，省一次请求也省一层等待
     if (form.name) checkSame()
-    return
-  }
-  try {
-    allIngredients.value = await getIngredientList()
-  } catch (e) {
-    allIngredients.value = []
   }
   if (q.id) await loadDish(q.id)
 })
+
+async function loadIngredients() {
+  if (loadingIngredients.value) return
+  loadingIngredients.value = true
+  ingredientLoadFailed.value = false
+  try {
+    allIngredients.value = await getIngredientList()
+  } catch (e) {
+    ingredientLoadFailed.value = true
+  } finally {
+    loadingIngredients.value = false
+  }
+}
 
 async function loadDish(id) {
   try {
@@ -411,11 +484,41 @@ function onPrepAhead(e) {
 }
 
 function openPicker() {
+  ingKeyword.value = ''
+  newUnit.value = '克'
+  if (!allIngredients.value.length || ingredientLoadFailed.value) loadIngredients()
   pickerVisible.value = true
 }
 
 function closePicker() {
   pickerVisible.value = false
+  ingKeyword.value = ''
+}
+
+async function createAndAdd(share) {
+  const name = ingKeyword.value.trim()
+  if (!name || creating.value) return
+  if (name.length > 20) {
+    uni.showToast({ title: '食材名最多 20 个字', icon: 'none' })
+    return
+  }
+  creating.value = true
+  try {
+    const ing = await createIngredient({ name, unit: newUnit.value, share })
+    if (!allIngredients.value.some((i) => i.id === ing.id)) allIngredients.value.push(ing)
+    if (hasIngredient(ing.id)) {
+      uni.showToast({ title: '已在当前菜谱中', icon: 'none' })
+      return
+    }
+    addIngredient(ing)
+    uni.showToast({ title: ing.created ? '已创建并添加' : '已添加已有食材', icon: 'none' })
+    ingKeyword.value = ''
+    newUnit.value = '克'
+  } catch (e) {
+    // 请求层已提示错误。
+  } finally {
+    creating.value = false
+  }
 }
 
 function hasIngredient(id) {
@@ -430,7 +533,7 @@ function addIngredient(ing) {
   form.ingredients.push({
     ingredientId: ing.id,
     name: ing.name,
-    amount: ing.unit === '适量' ? 0 : 100,
+    amount: ing.unit === '适量' ? 0 : ['克', '毫升'].includes(ing.unit) ? 100 : 1,
     unit: ing.unit
   })
   // #ifdef MP-WEIXIN
@@ -447,14 +550,13 @@ function onAmountInput(index, e) {
 }
 
 async function save(allowDuplicate = false) {
-  if (saving.value) return
+  if (saving.value || creating.value) return
 
   if (!form.name.trim()) {
     uni.showToast({ title: '先起个名字', icon: 'none' })
     return
   }
-  // 快速模式不问餐次和食材：餐次用默认（午+晚），食材空着也能存——
-  // 后端 DishSaveDTO 只强校验菜名，食材是后补的
+  // 完整编辑要求至少一个餐次和一项食材。
   if (!quick.value) {
     if (!form.mealTimeMask) {
       uni.showToast({ title: '至少选一餐', icon: 'none' })
@@ -670,6 +772,11 @@ async function save(allowDuplicate = false) {
   font-size: 24rpx;
   color: $fd-text-sub;
 
+  &--sm {
+    padding: 8rpx 20rpx;
+    font-size: 22rpx;
+  }
+
   &--on {
     background: $fd-primary;
     color: #fff;
@@ -804,6 +911,88 @@ async function save(allowDuplicate = false) {
   &__body {
     flex: 1;
     height: 0;
+  }
+}
+
+/* 弹层里的食材搜索 */
+.ingsearch {
+  display: flex;
+  align-items: center;
+  height: 72rpx;
+  padding: 0 20rpx;
+  margin-bottom: $fd-gap-md;
+  background: #fff;
+  border-radius: $fd-radius-btn;
+  border: 1rpx solid rgba(0, 0, 0, 0.06);
+
+  &__icon {
+    font-size: 24rpx;
+    margin-right: $fd-gap-xs;
+  }
+
+  &__input {
+    flex: 1;
+    font-size: 26rpx;
+  }
+
+  &__ph {
+    color: $fd-text-weak;
+  }
+
+  &__clear {
+    font-size: 24rpx;
+    color: $fd-text-weak;
+    padding: 0 4rpx;
+  }
+}
+
+/* 食材库里没有时，就地新建 */
+.newing {
+  margin-top: $fd-gap-lg;
+  padding: $fd-gap-md;
+  background: #fff;
+  border-radius: $fd-radius-card;
+
+  &__tip {
+    display: block;
+    font-size: 26rpx;
+    color: $fd-text-sub;
+  }
+
+  &__units {
+    display: flex;
+    flex-wrap: wrap;
+    gap: $fd-gap-sm;
+    margin: $fd-gap-sm 0;
+  }
+
+  &__btns {
+    display: flex;
+    gap: $fd-gap-sm;
+  }
+
+  &__btn {
+    flex: 1;
+    text-align: center;
+    height: 68rpx;
+    line-height: 68rpx;
+    border-radius: $fd-radius-btn;
+    background: #f7f7f7;
+    font-size: 26rpx;
+    color: $fd-text-sub;
+
+    &--main {
+      background: $fd-primary;
+      color: #fff;
+    }
+  }
+
+  &__hint {
+    display: block;
+    margin-top: $fd-gap-sm;
+    font-size: 20rpx;
+    color: $fd-text-weak;
+    line-height: 1.5;
   }
 }
 

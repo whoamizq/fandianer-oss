@@ -150,7 +150,7 @@ public class ShoppingService {
         LocalDate ws = dto.getWeekStart() == null ? weekStartOf(LocalDate.now()) : weekStartOf(dto.getWeekStart());
 
         Ingredient ingredient = ingredientMapper.selectById(dto.getIngredientId());
-        if (ingredient == null) {
+        if (ingredient == null || !ingredient.visibleTo(familyId)) {
             throw new BizException(ResultCode.NOT_FOUND, "没有这个食材");
         }
 

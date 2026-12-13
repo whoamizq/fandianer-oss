@@ -6,10 +6,12 @@ import com.fandianer.common.exception.BizException;
 import com.fandianer.common.result.ResultCode;
 import com.fandianer.domain.entity.Dish;
 import com.fandianer.domain.entity.Family;
+import com.fandianer.domain.entity.Ingredient;
 import com.fandianer.domain.mapper.DishHiddenMapper;
 import com.fandianer.domain.mapper.DishIngredientMapper;
 import com.fandianer.domain.mapper.DishMapper;
 import com.fandianer.domain.mapper.FamilyMapper;
+import com.fandianer.domain.mapper.IngredientMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -28,6 +30,7 @@ class DishServiceTest {
     @Mock private FamilyMapper families;
     @Mock private DishIngredientMapper ingredients;
     @Mock private DishHiddenMapper hidden;
+    @Mock private IngredientMapper ingredientMapper;
     @Mock private FamilyContext context;
     @Mock private FileAppService files;
     @InjectMocks private DishService service;
@@ -101,6 +104,25 @@ class DishServiceTest {
 
         assertEquals(ResultCode.FORBIDDEN.getCode(), error.getCode());
         verify(dishes, never()).updateById(any(Dish.class));
+    }
+
+    @Test
+    void cannotAttachPrivateIngredientFromAnotherFamily() {
+        readyFamily();
+        assignId();
+        Ingredient other = new Ingredient();
+        other.setId(5L);
+        other.setFamilyId(8L);
+        when(ingredientMapper.selectByIds(any())).thenReturn(List.of(other));
+        var item = new DishSaveDTO.Item();
+        item.setIngredientId(5L);
+        var dto = new DishSaveDTO();
+        dto.setName("番茄炒蛋");
+        dto.setIngredients(List.of(item));
+
+        var error = assertThrows(BizException.class, () -> service.save(dto));
+
+        assertEquals(ResultCode.NOT_FOUND.getCode(), error.getCode());
     }
 
     private void readyFamily() {

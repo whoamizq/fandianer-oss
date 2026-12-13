@@ -411,7 +411,7 @@ public class DishService {
             dishMapper.updateById(target);
         }
 
-        replaceIngredients(target.getId(), dto.getIngredients());
+        replaceIngredients(familyId, target.getId(), dto.getIngredients());
         log.info("菜谱保存: dishId={}, familyId={}", target.getId(), familyId);
         return target.getId();
     }
@@ -457,19 +457,22 @@ public class DishService {
                 .last("LIMIT 1"));
     }
 
-    private void replaceIngredients(Long dishId, List<DishSaveDTO.Item> items) {
+    private void replaceIngredients(Long familyId, Long dishId, List<DishSaveDTO.Item> items) {
         dishIngredientMapper.delete(Wrappers.<DishIngredient>lambdaQuery()
                 .eq(DishIngredient::getDishId, dishId));
         if (items == null || items.isEmpty()) {
             return;
         }
-        // 校验食材存在，避免前端传个不存在的 id 进来
+        // 写入关联前统一校验食材归属，异常时回滚整次保存。
         Set<Long> ids = items.stream().map(DishSaveDTO.Item::getIngredientId)
                 .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
         if (ids.isEmpty()) {
             return;
         }
         Map<Long, Ingredient> found = loadIngredientsByIds(ids);
+        if (found.size() != ids.size() || found.values().stream().anyMatch(i -> !i.visibleTo(familyId))) {
+            throw new BizException(ResultCode.NOT_FOUND, "食材不存在或不可用");
+        }
         List<DishIngredient> rows = new ArrayList<>();
         for (DishSaveDTO.Item item : items) {
             Ingredient ing = found.get(item.getIngredientId());

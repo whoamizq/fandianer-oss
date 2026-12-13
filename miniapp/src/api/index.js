@@ -50,6 +50,8 @@ const MOCK_INGREDIENTS = [
   { id: 14, name: '鸡蛋', unit: '个', category: 2 },
   { id: 15, name: '猪里脊', unit: '克', category: 2 },
   { id: 16, name: '牛腩', unit: '克', category: 2 },
+  { id: 17, name: '五花肉', unit: '克', category: 2 },
+  { id: 21, name: '鸡胸肉', unit: '克', category: 2 },
   { id: 20, name: '排骨', unit: '克', category: 2 },
   { id: 23, name: '豆腐', unit: '克', category: 4 },
   { id: 24, name: '生抽', unit: '勺', category: 5 },
@@ -273,8 +275,27 @@ export function saveDish(payload, options = {}) {
 }
 
 export function getIngredientList() {
-  if (USE_MOCK) return sleep(80).then(() => MOCK_INGREDIENTS)
+  if (USE_MOCK) return sleep(80).then(() => [...MOCK_INGREDIENTS])
   return get('/api/app/ingredient/list')
+}
+
+// 新建食材时显式传入 share，已有食材沿用原单位和可见范围。
+export async function createIngredient(payload) {
+  if (USE_MOCK) {
+    const name = (payload.name || '').trim()
+    const existing = MOCK_INGREDIENTS.find((i) => i.name === name)
+    if (existing) return { ...existing, created: false }
+    const item = {
+      id: Date.now(),
+      name,
+      unit: payload.unit || '克',
+      category: payload.category || 1,
+      alwaysHave: 0
+    }
+    MOCK_INGREDIENTS.push(item)
+    return { ...item, created: true }
+  }
+  return post('/api/app/ingredient/create', payload)
 }
 
 /* ------------------------------------------------------------ 点单 */
