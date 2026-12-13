@@ -33,5 +33,9 @@ defineProps({
     background: $fd-poor-bg;
     color: $fd-poor-fg;
   }
+  &--warn {
+    background: #fdeceb;
+    color: #c0392b;
+  }
 }
 </style>

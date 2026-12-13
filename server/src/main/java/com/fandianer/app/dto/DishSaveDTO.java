@@ -20,7 +20,7 @@ public class DishSaveDTO {
     @Size(max = 20, message = "菜名最多 20 个字")
     private String name;
 
-    /** 相对路径 /api/app/file/xxx，也接受完整 http 地址 */
+    /** 相对路径 /api/open/file/xxx，也接受完整 http 地址 */
     private String coverUrl;
 
     private Integer lunchScore;
@@ -40,6 +40,9 @@ public class DishSaveDTO {
 
     /** 位标记 1早 2午 4晚 8夜 */
     private Integer mealTimeMask;
+
+    /** 明确确认后允许保存同名菜谱，默认执行家庭内查重。 */
+    private Boolean allowDuplicate;
 
     private Integer estimateMinutes;
 

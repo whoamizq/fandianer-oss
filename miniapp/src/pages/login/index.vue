@@ -13,6 +13,7 @@
       <text class="login__tip">登录后可以创建家庭或通过邀请码加入</text>
     </view>
 
+    <view v-if="canSwitchServer" class="login__mock" @tap="editServer">设置开发服务器</view>
     <view v-if="mockMode" class="login__mock">{{ USE_MOCK ? '本地示例数据' : '开发环境 · 模拟登录' }}</view>
   </view>
 </template>
@@ -21,6 +22,7 @@
 import { ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { useUserStore } from '@/stores/user'
+import { canSwitchServer, editServer } from '@/utils/devServer'
 import { USE_MOCK, MOCK_LOGIN, MOCK_LOGIN_CODE } from '@/api'
 
 const userStore = useUserStore()

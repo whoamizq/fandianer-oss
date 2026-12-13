@@ -24,6 +24,8 @@ public record DishVO(
         Integer cookCount,
         Integer canPrepAhead,
         Integer status,
+        /** 是否为只读公用模板 */
+        Boolean template,
         /** 最近做过的日期，yyyy-MM-dd，没做过为 null */
         String lastCookDate,
         List<IngredientVO> ingredients

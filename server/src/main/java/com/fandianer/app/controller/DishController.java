@@ -4,6 +4,7 @@ import com.fandianer.app.dto.DishSaveDTO;
 import com.fandianer.app.service.DishService;
 import com.fandianer.app.vo.DishItemVO;
 import com.fandianer.app.vo.DishVO;
+import com.fandianer.app.vo.TemplateImportVO;
 import com.fandianer.common.result.PageResult;
 import com.fandianer.common.result.Result;
 import io.swagger.v3.oas.annotations.Operation;
@@ -28,7 +29,7 @@ public class DishController {
 
     private final DishService dishService;
 
-    @Operation(summary = "菜谱列表", description = "scope: 1=只看我家的 2=只看公用推荐 不传=两者都要")
+    @Operation(summary = "菜谱列表", description = "scope 取 1 查询家庭菜谱，取 2 查询公用模板，默认同时查询。默认排除归档，status=3 仅查询归档。")
     @GetMapping("/list")
     public Result<PageResult<DishItemVO>> list(
             @RequestParam(defaultValue = "1") int pageNum,
@@ -39,10 +40,10 @@ public class DishController {
         return Result.ok(dishService.list(pageNum, pageSize, keyword, status, scope));
     }
 
-    @Operation(summary = "把公用推荐菜复制成我家自己的")
+    @Operation(summary = "导入公用菜谱", description = "家庭已有未归档的同名菜谱时返回其 ID 和 created=false")
     @PostMapping("/import")
-    public Result<Map<String, Long>> importDish(@RequestBody Map<String, Long> body) {
-        return Result.ok(Map.of("id", dishService.importTemplate(body.get("id"))));
+    public Result<TemplateImportVO> importDish(@RequestBody Map<String, Long> body) {
+        return Result.ok(dishService.importTemplate(body.get("id")));
     }
 
     @Operation(summary = "不想看到某道公用菜（只影响自己家）")

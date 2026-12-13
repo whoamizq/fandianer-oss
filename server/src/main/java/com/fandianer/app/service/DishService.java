@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fandianer.app.dto.DishSaveDTO;
 import com.fandianer.app.vo.DishItemVO;
 import com.fandianer.app.vo.DishVO;
+import com.fandianer.app.vo.TemplateImportVO;
 import com.fandianer.common.context.FamilyContext;
 import com.fandianer.common.exception.BizException;
 import com.fandianer.common.result.PageResult;
@@ -24,6 +25,7 @@ import com.fandianer.domain.mapper.IngredientMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -74,7 +76,9 @@ public class DishService {
                         .eq(onlyMine, Dish::getFamilyId, familyId)
                         .eq(onlyTemplate, Dish::getFamilyId, FamilyContext.TEMPLATE_FAMILY_ID)
                         .notIn(!hidden.isEmpty(), Dish::getId, hidden)
+                        // 默认排除归档菜谱，显式指定状态时按该状态查询。
                         .eq(status != null, Dish::getStatus, status)
+                        .ne(status == null, Dish::getStatus, 3)
                         .like(StringUtils.hasText(keyword), Dish::getName, keyword)
                         .orderByDesc(Dish::getFamilyId)
                         .orderByAsc(Dish::getId));
@@ -95,17 +99,20 @@ public class DishService {
                 .eq(DishHidden::getFamilyId, familyContext.familyId())).size();
     }
 
-    /**
-     * 把公用模板复制成自己家的菜。
-     * <p>
-     * 公用库只读，想改就得先「拿回家」——这样别人家的番茄炒蛋不会被你改掉。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    public Long importTemplate(Long id) {
+    /** 将模板复制到当前家庭，已有未归档同名菜谱时复用其 ID。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public TemplateImportVO importTemplate(Long id) {
         Long familyId = familyContext.familyId();
+        lockFamily(familyId);
         Dish src = requireVisible(id, familyId);
         if (!isTemplate(src)) {
             throw new BizException(ResultCode.PARAM_ERROR, "这道菜本来就是你家自己的");
+        }
+
+        Dish same = sameNameDish(familyId, src.getName(), null);
+        if (same != null) {
+            log.info("模板菜重复复制被合并: src={}, existed={}, familyId={}", src.getId(), same.getId(), familyId);
+            return new TemplateImportVO(same.getId(), same.getName(), false);
         }
 
         Dish copy = new Dish();
@@ -146,7 +153,7 @@ public class DishService {
                 .eq(DishHidden::getDishId, src.getId()));
 
         log.info("模板菜复制: src={}, new={}, familyId={}", src.getId(), copy.getId(), familyId);
-        return copy.getId();
+        return new TemplateImportVO(copy.getId(), copy.getName(), true);
     }
 
     /** 不想看到的公用菜，只对自己家生效 */
@@ -196,6 +203,7 @@ public class DishService {
                 dish.getTasteTags(), dish.getMealTimeMask(), dish.getEstimateMinutes(),
                 dish.getAvgPrepSeconds(), dish.getAvgCookSeconds(), dish.getCookCount(),
                 dish.getCanPrepAhead(), dish.getStatus(),
+                isTemplate(dish),
                 lastCook == null ? null : lastCook.toLocalDate().toString(),
                 items);
     }
@@ -339,9 +347,10 @@ public class DishService {
 
     /* ------------------------------------------------------------ 写 */
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Long save(DishSaveDTO dto) {
         Long familyId = familyContext.familyId();
+        lockFamily(familyId);
 
         Dish target;
         if (dto.getId() != null) {
@@ -367,7 +376,12 @@ public class DishService {
             target.setAvgCookSeconds(0);
         }
 
-        target.setName(dto.getName().trim());
+        String name = dto.getName().trim();
+        if (!name.equals(target.getName()) && !Boolean.TRUE.equals(dto.getAllowDuplicate())
+                && sameNameDish(familyId, name, target.getId()) != null) {
+            throw new BizException(ResultCode.DISH_NAME_DUPLICATE);
+        }
+        target.setName(name);
         target.setCoverUrl(fileAppService.toRelative(dto.getCoverUrl()));
         target.setLunchScore(dto.getLunchScore() == null ? 2 : dto.getLunchScore());
         target.setSpicyLevel(dto.getSpicyLevel() == null ? 0 : dto.getSpicyLevel());
@@ -408,6 +422,29 @@ public class DishService {
     private boolean isTemplate(Dish dish) {
         return dish.getFamilyId() != null
                 && FamilyContext.TEMPLATE_FAMILY_ID == dish.getFamilyId().longValue();
+    }
+
+    // 按家庭串行化导入和保存。READ_COMMITTED 确保等待锁后能读到前一个事务刚提交的菜谱。
+    private void lockFamily(Long familyId) {
+        Family family = familyMapper.selectOne(Wrappers.<Family>lambdaQuery()
+                .eq(Family::getId, familyId).last("FOR UPDATE"));
+        if (family == null) {
+            throw new BizException(ResultCode.NOT_IN_FAMILY);
+        }
+    }
+
+    /** 家庭内按名称查重。排除已归档菜谱和当前编辑的记录。 */
+    private Dish sameNameDish(Long familyId, String name, Long excludeId) {
+        if (!StringUtils.hasText(name)) {
+            return null;
+        }
+        return dishMapper.selectOne(Wrappers.<Dish>lambdaQuery()
+                .eq(Dish::getFamilyId, familyId)
+                .eq(Dish::getName, name.trim())
+                .ne(Dish::getStatus, 3)
+                .ne(excludeId != null, Dish::getId, excludeId)
+                .orderByAsc(Dish::getId)
+                .last("LIMIT 1"));
     }
 
     private void replaceIngredients(Long dishId, List<DishSaveDTO.Item> items) {

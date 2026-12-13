@@ -28,6 +28,10 @@
     </view>
 
     <view class="cells">
+      <view v-if="canSwitchServer" class="cell" @tap="editServer">
+        <text class="cell__label">开发服务器</text>
+        <text class="cell__value">{{ getCustomBaseUrl() || '默认地址' }} ›</text>
+      </view>
       <view class="cell" @tap="about">
         <text class="cell__label">关于饭点儿</text>
         <text class="cell__value">v0.1.2</text>
@@ -43,6 +47,8 @@ import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { useUserStore } from '@/stores/user'
 import { familyInfo, logout as apiLogout } from '@/api'
+import { getCustomBaseUrl } from '@/utils/request'
+import { canSwitchServer, editServer } from '@/utils/devServer'
 
 const user = useUserStore()
 const familyName = ref('')
@@ -186,6 +192,10 @@ function logout() {
   }
 
   &__value {
+    max-width: 62%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 24rpx;
     color: $fd-text-weak;
   }

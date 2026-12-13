@@ -13,6 +13,8 @@
 
 前端开发变量写入 `miniapp/.env.development.local`，修改后重启开发服务器。H5 默认通过 Vite 把 `/api` 转发至本机 8080，小程序默认请求 `http://127.0.0.1:8080`。自定义地址用 `VITE_API_BASE_URL`，填写服务根地址，不加 `/api`。客户端变量对用户可见，禁止填写 AppSecret。
 
+本机联调模式下，可在登录页或设置页切换开发服务器。只填写可信的 HTTP 或 HTTPS 服务根地址，留空恢复默认值。客户端先在不携带令牌的情况下请求 `/api/app/auth/me`，确认切换后清除本地登录态。图片和上传接口跟随当前服务器。前端示例模式、真实微信登录和发行构建均忽略地址覆盖。
+
 开发版小程序默认使用 `mock_demo1`。验证协作时，可在第二个独立会话的微信开发者工具控制台执行 `wx.setStorageSync('fd_mock_code', 'mock_demo2')`，退出再登录，使用第一个成员生成的 6 位邀请码加入家庭。模拟身份只能用于隔离的开发环境，不要把开发服务暴露到公网。
 
 [Compose](../deploy/docker-compose.yml) 仅提供本地 MySQL 与 Redis。宿主机端口分别为 `13306` 和 `16379`，可通过 `MYSQL_PORT`、`REDIS_PORT` 覆盖。两个终端须使用相同变量。使用已有服务时，还可配置 `MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `REDIS_HOST`。开发库固定为 `fandianer`，请使用独立的空实例或专用数据库。
@@ -61,6 +63,13 @@ $dishes.data.list | Select-Object id, name, estimateMinutes
 从清单读取一个未勾选项的 `id` 和 `version`。向 `POST /api/app/shopping/check` 连续提交两次相同请求，例如 `{"id":42,"checkStatus":1,"version":3}`，将示例数字换成实际值。
 
 第一次应返回 `data.ok=true`，版本加一。第二次仍携带旧版本，[条件更新](../server/src/main/java/com/fandianer/domain/mapper/ShoppingItemMapper.java) 影响零行，响应中 `data.ok=false` 且 `data.item` 为最新状态。[采购页](../miniapp/src/pages/shopping/index.vue) 用它校正当前行。可独立运行 [ShoppingServiceTest](../server/src/test/java/com/fandianer/app/service/ShoppingServiceTest.java) 查看冲突和跨家庭访问的服务层测试。
+
+## 菜谱查重与归档
+
+- 在公用推荐中连续导入同一模板。首次导入返回 `{id, name, created: true}`，再次导入返回家庭已有的同名菜谱 ID 和 `created: false`。编辑候选中的公用模板会先导入再打开编辑页。
+- 新建或更名时，家庭内存在未归档的同名菜谱会返回业务码 `1004`。确认后携带 `allowDuplicate=true` 再提交。导入和保存按家庭加行锁，等待锁的事务使用 READ COMMITTED 读取已提交的结果。
+- 长按家庭菜谱或从详情页选择归档。默认列表排除已归档菜谱，历史记录仍保留。使用 `GET /api/app/dish/list?scope=1&status=3` 查询，在「已归档」列表恢复。公用模板只能隐藏。
+- 从多选点单进入「随手记」，保存后新菜置顶并在未满 3 道时自动选中。从已有订单的加菜入口进入，保存后直接追加到当前订单。两次写入独立提交，加菜失败时仍可在菜谱库找到已保存的菜品。
 
 ## 扩展示例
 

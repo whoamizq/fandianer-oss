@@ -60,6 +60,13 @@ const MOCK_INGREDIENTS = [
 ]
 
 const mockDishStore = {}
+const hiddenTemplates = new Set()
+let mockDishId = 100
+
+function sameMockDish(name, excludeId) {
+  return Object.values(mockDishStore).find((dish) =>
+    dish.id !== excludeId && dish.status !== 3 && dish.name.trim() === name.trim())
+}
 let mockPickSeq = 1
 
 /* ------------------------------------------------------------ 认证 */
@@ -151,10 +158,13 @@ export function getRecommend(params = {}) {
 
 export function getDishList(params = {}) {
   if (USE_MOCK) {
-    const { keyword = '', pageNum = 1, pageSize = 20 } = params
-    const dishes = new Map(MOCK_DISHES.map((dish) => [dish.id, dish]))
-    Object.values(mockDishStore).forEach((dish) => dishes.set(Number(dish.id), dish))
-    const matches = [...dishes.values()].filter((dish) => dish.name.includes(keyword))
+    const { keyword = '', pageNum = 1, pageSize = 20, scope, status } = params
+    const dishes = scope === 2 ? [] : Object.values(mockDishStore)
+    if (scope !== 1) {
+      dishes.push(...MOCK_DISHES.filter((d) => !hiddenTemplates.has(d.id)).map((d) => ({ ...d, template: true })))
+    }
+    const matches = dishes.filter((dish) => dish.name.includes(keyword)
+      && (status == null ? dish.status !== 3 : dish.status === status))
     const offset = (pageNum - 1) * pageSize
     return sleep(150).then(() => ({ total: matches.length, list: matches.slice(offset, offset + pageSize) }))
   }
@@ -162,23 +172,38 @@ export function getDishList(params = {}) {
 }
 
 /* 公用推荐库：只读，想改先「加进我家」 */
-export function importDish(id) {
-  if (USE_MOCK) return sleep(120).then(() => ({ id }))
+export async function importDish(id) {
+  if (USE_MOCK) {
+    const template = await getDishDetail(id)
+    const same = sameMockDish(template.name)
+    if (same) return { id: same.id, name: same.name, created: false }
+    const copyId = ++mockDishId
+    mockDishStore[copyId] = { ...template, id: copyId, template: false }
+    hiddenTemplates.delete(Number(id))
+    return { id: copyId, name: template.name, created: true }
+  }
   return post('/api/app/dish/import', { id })
 }
 
 export function hideDish(id) {
-  if (USE_MOCK) return sleep(80).then(() => true)
+  if (USE_MOCK) {
+    hiddenTemplates.add(Number(id))
+    return Promise.resolve(true)
+  }
   return post('/api/app/dish/hide', { id })
 }
 
 export function showAllDishes() {
-  if (USE_MOCK) return sleep(80).then(() => ({ restored: 0 }))
+  if (USE_MOCK) {
+    const restored = hiddenTemplates.size
+    hiddenTemplates.clear()
+    return Promise.resolve({ restored })
+  }
   return post('/api/app/dish/show-all', {})
 }
 
 export function getHiddenDishCount() {
-  if (USE_MOCK) return sleep(60).then(() => ({ count: 0 }))
+  if (USE_MOCK) return sleep(60).then(() => ({ count: hiddenTemplates.size }))
   return get('/api/app/dish/hidden-count')
 }
 
@@ -189,6 +214,7 @@ export function getDishDetail(id) {
     const base = MOCK_DISHES.find((d) => d.id === Number(id)) || MOCK_DISHES[0]
     return sleep(80).then(() => ({
       ...base,
+      template: true,
       cookingMethod: 3,
       oilLevel: 2,
       veggieRatio: 2,
@@ -217,13 +243,17 @@ export function updateDishStatus(id, status) {
   return post('/api/app/dish/status', { id, status })
 }
 
-export function saveDish(payload) {
+export function saveDish(payload, options = {}) {
   if (USE_MOCK) {
-    const id = payload.id || Date.now()
-    mockDishStore[id] = { ...payload, id }
-    return sleep(300).then(() => ({ id }))
+    const id = mockDishStore[payload.id]?.id
+    if (!payload.allowDuplicate && mockDishStore[id]?.name !== payload.name && sameMockDish(payload.name, id)) {
+      return Promise.reject(Object.assign(new Error('家庭中已有同名菜谱'), { code: 1004 }))
+    }
+    const savedId = id || ++mockDishId
+    mockDishStore[savedId] = { ...payload, id: savedId, template: false, status: 1 }
+    return sleep(300).then(() => ({ id: savedId }))
   }
-  return post('/api/app/dish/save', payload)
+  return post('/api/app/dish/save', payload, options)
 }
 
 export function getIngredientList() {

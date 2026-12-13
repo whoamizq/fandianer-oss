@@ -70,7 +70,7 @@
 
     <view v-for="s in sessions" :key="s.sessionId" class="sess" @tap="openDetail(s)">
       <view class="sess__top">
-        <image v-if="s.coverUrl" class="sess__cover" :src="s.coverUrl" mode="aspectFill" />
+        <image v-if="s.coverUrl" class="sess__cover" :src="mediaUrl(s.coverUrl)" mode="aspectFill" />
         <view v-else class="sess__cover sess__cover--ph">{{ emojiOf(s.dishName) }}</view>
 
         <view class="sess__info">
@@ -125,6 +125,7 @@
 import { ref, computed } from 'vue'
 import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
 import { getStatDaily, getStatWeekly, USE_MOCK } from '@/api'
+import { mediaUrl } from '@/utils/request'
 
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 // 周条按周一到周日排，和后端 days 的顺序一致

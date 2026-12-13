@@ -2,7 +2,7 @@
   <view class="detail">
     <!-- 封面 -->
     <view class="hero">
-      <image v-if="dish.coverUrl" :src="dish.coverUrl" class="hero__img" mode="aspectFill" />
+      <image v-if="dish.coverUrl" :src="mediaUrl(dish.coverUrl)" class="hero__img" mode="aspectFill" />
       <view v-else class="hero__ph">
         <text class="hero__emoji">{{ emoji }}</text>
       </view>
@@ -99,7 +99,7 @@
       <!-- 底部操作 -->
       <view class="actions">
         <view class="fd-btn fd-btn--ghost actions__side" @tap="openMore">⋯</view>
-        <view class="fd-btn fd-btn--ghost actions__edit" @tap="goEdit">编辑</view>
+        <view class="fd-btn fd-btn--ghost actions__edit" @tap="goEdit">{{ dish.template ? '复制编辑' : '编辑' }}</view>
         <view class="fd-btn actions__main" @tap="goOrder">就点这道</view>
       </view>
     </view>
@@ -110,6 +110,7 @@
 import { ref, computed } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { getDishDetail, updateDishStatus } from '@/api'
+import { mediaUrl } from '@/utils/request'
 
 const MEALS = [
   { label: '早餐', bit: 1 },
@@ -207,9 +208,14 @@ function copy(text, tip) {
 
 function openMore() {
   const isPaused = dish.value.status === 2
+  // 公用模板只允许复制名称。
+  const items = dish.value.template
+    ? ['复制菜名']
+    : [isPaused ? '恢复推荐' : '暂停推荐', '归档这道菜']
   uni.showActionSheet({
-    itemList: [isPaused ? '恢复推荐' : '暂停推荐', '归档这道菜'],
+    itemList: items,
     success(res) {
+      if (dish.value.template) return copyName()
       if (res.tapIndex === 0) changeStatus(isPaused ? 1 : 2)
       else archive()
     }
@@ -226,15 +232,18 @@ async function changeStatus(status) {
   }
 }
 
+// 通过归档保留历史订单对菜谱的引用。
 function archive() {
   uni.showModal({
-    title: '归档这道菜',
-    content: '归档后不再出现在点单里，历史记录保留',
+    title: `归档「${dish.value.name}」？`,
+    content: '归档后不再显示在常用菜谱中，历史订单和烹饪记录将保留，可在已归档列表中恢复。',
+    confirmText: '归档',
+    confirmColor: '#c0392b',
     success: async (res) => {
       if (!res.confirm) return
       try {
         await updateDishStatus(dishId.value, 3)
-        uni.showToast({ title: '收起来了', icon: 'none' })
+        uni.showToast({ title: '已归档', icon: 'none' })
         setTimeout(() => uni.navigateBack(), 600)
       } catch (e) {
         // request 层已提示

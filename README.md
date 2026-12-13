@@ -50,7 +50,7 @@ npm run dev:mp-weixin
 | 场景 | 实现要点 | 从这里开始 |
 | --- | --- | --- |
 | 登录与家庭协作 | 微信登录、Sa-Token 会话、邀请码和家庭数据范围 | [AuthService](server/src/main/java/com/fandianer/app/service/AuthService.java) · [FamilyContext](server/src/main/java/com/fandianer/common/context/FamilyContext.java) |
-| 菜谱与推荐 | 共享模板、按家庭隐藏、口味偏好和最近点单记录 | [DishService](server/src/main/java/com/fandianer/app/service/DishService.java) · [RandomService](server/src/main/java/com/fandianer/app/service/RandomService.java) |
+| 菜谱与推荐 | 模板导入去重、同名确认、归档恢复与个性化推荐 | [DishService](server/src/main/java/com/fandianer/app/service/DishService.java) · [RandomService](server/src/main/java/com/fandianer/app/service/RandomService.java) |
 | 点单与采购 | 事务、订单轮次、按份数汇总需求、版本号条件更新 | [OrderService](server/src/main/java/com/fandianer/app/service/OrderService.java) · [ShoppingService](server/src/main/java/com/fandianer/app/service/ShoppingService.java) |
 | 烹饪与统计 | 分阶段计时、暂停、补录、按日聚合和定时补偿 | [CookService](server/src/main/java/com/fandianer/app/service/CookService.java) · [CookMaintenanceJob](server/src/main/java/com/fandianer/job/CookMaintenanceJob.java) |
 | 小程序工程 | Vue 3、Pinia、请求封装、接口与示例数据切换 | [请求层](miniapp/src/utils/request.js) · [API 层](miniapp/src/api/index.js) · [用户状态](miniapp/src/stores/user.js) |

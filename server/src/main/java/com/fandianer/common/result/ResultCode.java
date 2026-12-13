@@ -21,7 +21,8 @@ public enum ResultCode {
     BIZ_ERROR(1000, "操作失败"),
     WX_LOGIN_FAILED(1001, "微信登录失败"),
     NOT_IN_FAMILY(1002, "还没加入家庭"),
-    FAMILY_FULL(1003, "每个家庭最多可加入 2 名成员");
+    FAMILY_FULL(1003, "每个家庭最多可加入 2 名成员"),
+    DISH_NAME_DUPLICATE(1004, "家庭中已有同名菜谱");
 
     private final int code;
     private final String msg;

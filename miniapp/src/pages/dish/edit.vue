@@ -3,7 +3,7 @@
     <!-- 封面 + 菜名 -->
     <view class="card">
       <view class="cover" @tap="chooseCover">
-        <image v-if="form.coverUrl" :src="form.coverUrl" class="cover__img" mode="aspectFill" />
+        <image v-if="form.coverUrl" :src="mediaUrl(form.coverUrl)" class="cover__img" mode="aspectFill" />
         <text v-else class="cover__ph">{{ coverEmoji }}</text>
         <text class="cover__tip">{{ form.coverUrl ? '点一下换一张' : '添加菜品封面' }}</text>
       </view>
@@ -19,13 +19,19 @@
 
       <!-- 打名字的时候顺手查一下：别把同一道菜建两遍 -->
       <view v-if="sameList.length" class="same">
-        <text class="same__tip">菜谱里已经有：</text>
+        <text class="same__tip">{{ form.id ? '菜谱里还有：' : '菜谱里已经有：' }}</text>
         <view class="same__items">
-          <text v-for="s in sameList" :key="s.id" class="same__item" @tap="gotoDish(s)">
-            {{ s.name }}
+          <text
+            v-for="s in sameList"
+            :key="s.id"
+            class="same__item"
+            :class="{ 'same__item--same': s.name.trim() === form.name.trim() }"
+            @tap="gotoDish(s)"
+          >
+            {{ s.name }}<text class="same__from">{{ s.template ? '公用' : '我家' }}</text>
           </text>
         </view>
-        <text class="same__hint">点一下能直接打开它，加食材改标签都在那儿</text>
+        <text class="same__hint">点击可编辑已有菜谱。公用模板将先导入家庭菜谱。</text>
       </view>
     </view>
 
@@ -120,7 +126,7 @@
       <view class="add-ing" @tap="openPicker">＋ 添加食材</view>
     </view>
 
-    <view class="fd-btn save" @tap="save">{{ quick ? '记进菜谱，回去点它' : '存下这道菜' }}</view>
+    <view class="fd-btn save" @tap="save()">{{ quick ? '保存菜谱' : '存下这道菜' }}</view>
     <text class="hint">{{ quick ? '没填食材的菜不会自动进采购清单，做过两次再补也不迟' : '保存后可在点单页选择这道菜' }}</text>
 
     <!-- 食材选择弹层 -->
@@ -154,8 +160,8 @@
 <script setup>
 import { ref, reactive, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
-import { getDishDetail, saveDish, getIngredientList, getDishList, USE_MOCK } from '@/api'
-import { uploadFile } from '@/utils/request'
+import { getDishDetail, saveDish, getIngredientList, getDishList, orderAddDish, importDish, USE_MOCK } from '@/api'
+import { uploadFile, mediaUrl } from '@/utils/request'
 
 const TASTES = ['下饭', '清淡', '酸甜', '香辣', '汤水']
 const MEALS = [
@@ -255,10 +261,11 @@ const pickerVisible = ref(false)
 const saving = ref(false)
 // 快速模式：只想把今天的菜记下来，不想填一张表。默认值直接顶上（午+晚、30 分钟、炒）
 const quick = ref(false)
+// 保留列表、多选和加菜入口的返回上下文。
+const backTo = ref('')
+const backOrderId = ref(0)
 // 输入菜名时模糊查重：已经有的就别再建一道
 const sameList = ref([])
-// 用户已经点过「再建一道」，这次不再问第二遍
-const confirmDup = ref(false)
 let nameTimer = null
 
 const coverEmoji = computed(() => {
@@ -282,12 +289,14 @@ const ingredientGroups = computed(() => {
 
 onLoad(async (q) => {
   quick.value = q.quick === '1' && !q.id
+  backTo.value = q.back || ''
+  backOrderId.value = Number(q.orderId || 0)
   if (quick.value) {
     uni.setNavigationBarTitle({ title: '随手记一道' })
     // 使用搜索词预填菜名
     if (q.name) form.name = decodeURIComponent(q.name)
     // 不拉食材库：这一步就不问食材，省一次请求也省一层等待
-    if (q.id) await loadDish(q.id)
+    if (form.name) checkSame()
     return
   }
   try {
@@ -328,8 +337,8 @@ function checkSame() {
   }
   nameTimer = setTimeout(async () => {
     try {
-      const res = await getDishList({ pageNum: 1, pageSize: 5, keyword: kw })
-      // 编辑已有的菜时，它自己不算「已经有了」
+      const res = await getDishList({ pageNum: 1, pageSize: 6, keyword: kw })
+      if (form.name.trim() !== kw) return
       sameList.value = (res?.list || []).filter((d) => Number(d.id) !== Number(form.id))
     } catch (e) {
       sameList.value = []
@@ -337,8 +346,21 @@ function checkSame() {
   }, 300)
 }
 
-function gotoDish(d) {
-  uni.navigateTo({ url: `/pages/dish/detail?id=${d.id}` })
+// 编辑候选菜谱后仍应回到原来的点单流程。
+async function gotoDish(d) {
+  let id = d.id
+  if (d.template) {
+    uni.showLoading({ title: '导入菜谱', mask: true })
+    try {
+      id = (await importDish(id)).id
+    } catch (e) {
+      return
+    } finally {
+      uni.hideLoading()
+    }
+  }
+  const back = encodeURIComponent(backTo.value)
+  uni.redirectTo({ url: `/pages/dish/edit?id=${id}&back=${back}&orderId=${backOrderId.value}` })
 }
 
 function chooseCover() {
@@ -424,7 +446,7 @@ function onAmountInput(index, e) {
   form.ingredients[index].amount = e.detail.value
 }
 
-async function save() {
+async function save(allowDuplicate = false) {
   if (saving.value) return
 
   if (!form.name.trim()) {
@@ -444,45 +466,51 @@ async function save() {
     }
   }
 
-  // 名字一模一样还硬要建，就再问一句——查重是提示，不是拦路
-  const dup = sameList.value.find((d) => d.name.trim() === form.name.trim())
-  if (dup && !confirmDup.value) {
-    uni.showModal({
-      title: `已经有「${dup.name}」了`,
-      content: '还要再建一道吗？想加食材、改标签的话，直接点下面已有的那道就行。',
-      confirmText: '再建一道',
-      cancelText: '我去看看',
-      success: (res) => {
-        if (res.confirm) {
-          confirmDup.value = true
-          save()
-        } else {
-          gotoDish(dup)
-        }
-      }
-    })
-    return
-  }
-
+  // 保存时由服务端做精确查重，候选列表仅供快速选择。
   saving.value = true
   try {
-    await saveDish({
+    const saved = await saveDish({
       ...form,
       name: form.name.trim(),
       tasteTags: form.tasteTags.join(','),
+      allowDuplicate,
       // 输入框里拿到的是字符串，后端是 BigDecimal，空值直接给 0（= 适量）
       ingredients: form.ingredients.map((i) => ({
         ingredientId: i.ingredientId,
         amount: Number(i.amount) || 0,
         unit: i.unit
       }))
-    })
-    uni.showToast({ title: '记下了', icon: 'none' })
+    }, { silent: true })
+
+    if (backTo.value === 'add' && backOrderId.value) {
+      try {
+        await orderAddDish({ orderId: backOrderId.value, dishId: saved.id, source: 1 })
+        uni.showToast({ title: '已保存并加入本餐', icon: 'none' })
+        setTimeout(() => uni.navigateBack({ delta: 2 }), 700)
+        return
+      } catch (e) {
+        // 菜谱已保存。加菜失败时保留列表入口，便于重试。
+      }
+    } else {
+      uni.showToast({ title: '菜谱已保存', icon: 'none' })
+    }
+    if (backTo.value) uni.setStorageSync('fd_dish_added', saved.id)
     setTimeout(() => uni.navigateBack(), 600)
   } catch (e) {
-    // request 层已提示
-  } finally {
     saving.value = false
+    if (e.code !== 1004 || allowDuplicate) {
+      uni.showToast({ title: e.message || '保存失败，请重试', icon: 'none' })
+      return
+    }
+    uni.showModal({
+      title: '已有同名菜谱',
+      content: '仍要以相同名称保存吗？',
+      confirmText: '继续保存',
+      cancelText: '返回修改',
+      success: (res) => {
+        if (res.confirm) save(true)
+      }
+    })
   }
 }
 </script>
@@ -518,6 +546,22 @@ async function save() {
     border-radius: 999rpx;
     padding: 8rpx 22rpx;
     margin: 0 $fd-gap-sm $fd-gap-sm 0;
+
+    /* 名字跟输入框里一模一样时，描个边提醒「这就是那道」 */
+    &--same {
+      background: rgba(255, 122, 69, 0.16);
+      border: 2rpx solid rgba(255, 122, 69, 0.5);
+    }
+  }
+
+  /* 标签里的小来源字：公用 / 我家 */
+  &__from {
+    font-size: 18rpx;
+    margin-left: 8rpx;
+    padding: 0 8rpx;
+    border-radius: 6rpx;
+    background: rgba(0, 0, 0, 0.06);
+    color: $fd-text-sub;
   }
 
   &__hint {

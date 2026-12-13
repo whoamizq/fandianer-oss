@@ -13,7 +13,34 @@ defaultUrl = ''
 // #endif
 export const BASE_URL = (import.meta.env.VITE_API_BASE_URL || defaultUrl).replace(/\/+$/, '')
 
-const TOKEN_KEY = 'fd_token'
+const BASE_URL_KEY = 'fd_dev_base_url'
+export const canSwitchServer = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK === 'false'
+  && import.meta.env.VITE_MOCK_LOGIN !== 'false'
+const TOKEN_KEY = canSwitchServer ? 'fd_dev_token' : 'fd_token'
+
+// 仅开发联调时允许覆盖地址，正式构建始终使用构建配置。
+export function getCustomBaseUrl() {
+  return canSwitchServer ? uni.getStorageSync(BASE_URL_KEY) || '' : ''
+}
+
+export function setCustomBaseUrl(url) {
+  if (!canSwitchServer) return
+  clearToken()
+  if (url) uni.setStorageSync(BASE_URL_KEY, url)
+  else uni.removeStorageSync(BASE_URL_KEY)
+}
+
+function baseUrl() {
+  return getCustomBaseUrl() || BASE_URL
+}
+
+// 相对路径和服务端本机地址跟随当前 API，保留外部 CDN 和临时文件地址。
+export function mediaUrl(url) {
+  if (!url) return ''
+  const path = String(url).replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?=\/api\/open\/file\/)/i, '')
+  return path.startsWith('/api/open/file/') ? baseUrl() + path : path
+}
+
 const LOGIN_PAGE = '/pages/login/index'
 
 // 必须与后端 application.yml 的 sa-token.token-name 一致，写错就一律 401
@@ -69,7 +96,7 @@ export function request(options) {
   return new Promise((resolve, reject) => {
     const token = getToken()
     uni.request({
-      url: BASE_URL + url,
+      url: baseUrl() + url,
       method,
       data: method === 'GET' ? dropEmpty(data) : data,
       timeout: 15000,
@@ -114,7 +141,7 @@ export function request(options) {
         if (!silent) {
           uni.showToast({ title: body.msg || '没成功，待会儿再试', icon: 'none' })
         }
-        reject(new Error(body.msg || '请求失败'))
+        reject(Object.assign(new Error(body.msg || '请求失败'), { code: body.code }))
       },
       fail(err) {
         if (!silent) {
@@ -136,7 +163,7 @@ export const post = (url, data, options = {}) => request({ url, method: 'POST', 
 export function uploadFile(filePath, bizType = 'dish') {
   return new Promise((resolve, reject) => {
     uni.uploadFile({
-      url: BASE_URL + '/api/app/file/upload',
+      url: baseUrl() + '/api/app/file/upload',
       filePath,
       name: 'file',
       formData: { bizType },

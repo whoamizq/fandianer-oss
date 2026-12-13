@@ -7,7 +7,7 @@
     <template v-else>
       <!-- 头图区 -->
       <view class="hero">
-        <image v-if="sess.coverUrl" class="hero__cover" :src="sess.coverUrl" mode="aspectFill" />
+        <image v-if="sess.coverUrl" class="hero__cover" :src="mediaUrl(sess.coverUrl)" mode="aspectFill" />
         <text v-else class="hero__emoji">{{ emojiOf(sess.dishName) }}</text>
 
         <text class="hero__dish">{{ sess.dishName }}</text>
@@ -84,6 +84,7 @@
 import { ref, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { getStatDaily, orderDetail, orderCost } from '@/api'
+import { mediaUrl } from '@/utils/request'
 
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 

@@ -5,7 +5,7 @@
     </view>
 
     <!-- 菜谱搜索与快速新建 -->
-    <view class="topbar">
+    <view v-if="!onlyArchived" class="topbar">
       <view class="topbar__search">
         <text class="topbar__icon">🔍</text>
         <input
@@ -21,8 +21,13 @@
       <view class="topbar__add" @tap="goQuickAdd">＋ 随手记</view>
     </view>
 
+    <view v-if="onlyArchived" class="archbar">
+      <text class="archbar__back" @tap="closeArchived">‹ 回菜谱</text>
+      <text class="archbar__title">已归档 · {{ archivedCount }} 道</text>
+    </view>
+
     <!-- 我家的 / 公用推荐：公用库只读，想要就「加进我家」 -->
-    <view v-if="!pickMode && !orderMode" class="tabs">
+    <view v-if="!pickMode && !orderMode && !onlyArchived" class="tabs">
       <view class="tab" :class="{ 'tab--on': tab === 'mine' }" @tap="switchTab('mine')">
         我家的<text v-if="mineTotal !== null" class="tab__n">{{ mineTotal }}</text>
       </view>
@@ -60,27 +65,32 @@
         <view class="row__left">
           <text class="row__name">{{ d.name }}</text>
           <view class="row__tags">
+            <fd-tag v-if="dupNames[d.name.trim()] > 1" text="重名" type="warn" />
             <fd-tag :text="'带饭' + lunchText(d.lunchScore)" :type="lunchType(d.lunchScore)" />
             <fd-tag :text="d.estimateMinutes + '分钟'" />
             <fd-tag :text="meatText(d.meatType)" />
           </view>
         </view>
-        <text v-if="tab === 'lib' && !orderMode && !pickMode" class="row__take" @tap.stop="importOne(d)">
+        <text v-if="onlyArchived" class="row__take" @tap.stop="restoreOne(d)">恢复</text>
+        <text v-else-if="tab === 'lib' && !orderMode && !pickMode" class="row__take" @tap.stop="importOne(d)">
           加进我家
         </text>
         <text v-else-if="!orderMode" class="row__arrow">{{ pickMode ? '选它' : '›' }}</text>
       </view>
 
-      <text v-if="!pickMode && !orderMode" class="list__hint">长按复制菜名，可用于搜索做法</text>
-      <view v-if="!pickMode && !orderMode && tab === 'mine'" class="fd-btn list__add" @tap="onAdd">＋ 添加一道</view>
-      <view v-if="!pickMode && !orderMode && tab === 'mine'" class="fd-btn fd-btn--ghost list__order" @tap="startOrder">
+      <text v-if="!onlyArchived && !pickMode && !orderMode" class="list__hint">{{ tab === 'mine' ? '长按可复制菜名或归档菜谱' : '长按可复制菜名或隐藏模板' }}</text>
+      <view v-if="!onlyArchived && !pickMode && !orderMode && tab === 'mine'" class="fd-btn list__add" @tap="onAdd">＋ 添加一道</view>
+      <view v-if="!onlyArchived && !pickMode && !orderMode && tab === 'mine'" class="fd-btn fd-btn--ghost list__order" @tap="startOrder">
         从菜谱库选今天吃的
       </view>
 
-      <text v-if="tab === 'lib' && hiddenCount > 0 && !pickMode" class="list__restore" @tap="restoreAll">
+      <text v-if="!onlyArchived && tab === 'lib' && hiddenCount > 0 && !pickMode" class="list__restore" @tap="restoreAll">
         已隐藏 {{ hiddenCount }} 道 · 全部恢复
       </text>
     </view>
+    <text v-if="!onlyArchived && tab === 'mine' && archivedCount > 0 && !pickMode" class="list__restore" @tap="openArchived">
+      已归档 {{ archivedCount }} 道 · 查看与恢复
+    </text>
 
     <!-- 多选点单：底部结算条，选了才亮 -->
     <view v-if="orderMode" class="bottombar">
@@ -96,10 +106,20 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { onShow, onLoad } from '@dcloudio/uni-app'
-import { getDishList, orderAddDish, orderReplace, importDish, hideDish, showAllDishes, getHiddenDishCount } from '@/api'
+import { getDishList, orderAddDish, orderReplace, importDish, hideDish, showAllDishes, getHiddenDishCount, updateDishStatus } from '@/api'
 
 const dishes = ref([])
 const loading = ref(false)
+
+const dupNames = computed(() => {
+  const map = Object.create(null)
+  if (tab.value !== 'mine' || pickMode.value || onlyArchived.value) return map
+  dishes.value.forEach((d) => {
+    const n = (d.name || '').trim()
+    if (n) map[n] = (map[n] || 0) + 1
+  })
+  return map
+})
 
 // 两个库：我家的（可改可归档）/ 公用推荐（只读，想要就复制一份）
 const tab = ref('mine')
@@ -125,8 +145,11 @@ let searchTimer = null
 const libHit = ref(0)
 // 家庭菜谱为空时默认展示公用推荐
 let autoSwitched = false
+const onlyArchived = ref(false)
+const archivedCount = ref(0)
 
 const emptyText = computed(() => {
+  if (onlyArchived.value) return '暂无归档菜谱'
   if (keyword.value) {
     if (libHit.value > 0) return `我家的没搜到「${keyword.value}」，公用推荐里有 ${libHit.value} 道`
     const scope = pickMode.value ? '菜谱库' : tab.value === 'lib' ? '公用库' : '我家'
@@ -136,11 +159,13 @@ const emptyText = computed(() => {
 })
 
 const emptyBtnText = computed(() => {
+  if (onlyArchived.value) return '回菜谱'
   if (keyword.value) return libHit.value > 0 ? '去公用推荐看' : '随手记这道菜'
   return tab.value === 'lib' ? '全部恢复' : '添加菜品'
 })
 
 function emptyAction() {
+  if (onlyArchived.value) return closeArchived()
   if (keyword.value) {
     if (libHit.value > 0) {
       tab.value = 'lib'
@@ -170,7 +195,22 @@ onLoad((q) => {
   }
 })
 
-onShow(load)
+onShow(async () => {
+  const addedId = Number(uni.getStorageSync('fd_dish_added') || 0)
+  if (addedId) {
+    uni.removeStorageSync('fd_dish_added')
+    clearTimeout(searchTimer)
+    keyword.value = ''
+    tab.value = 'mine'
+  }
+  await load()
+  if (!addedId) return
+  pinToTop(addedId)
+  if (orderMode.value && dishes.value.some((d) => d.id === addedId)
+      && !pickedIds.value.includes(addedId) && pickedIds.value.length < MAX_DISHES) {
+    pickedIds.value.push(addedId)
+  }
+})
 
 async function load() {
   loading.value = true
@@ -179,12 +219,19 @@ async function load() {
     // 多选/加菜模式要两库都看得到，这两条路径干脆不带 scope（不能传 undefined，
     // 会被拼成字符串 "undefined"，后端按 Integer 转就 500）
     const params = { pageNum: 1, pageSize: 200 }
-    if (!pickMode.value) params.scope = tab.value === 'mine' ? 1 : 2
+    if (onlyArchived.value) {
+      // 归档只看自己家的，后端按 status=3 精确查
+      params.scope = 1
+      params.status = 3
+    } else if (!pickMode.value) {
+      params.scope = tab.value === 'mine' ? 1 : 2
+    }
     if (keyword.value.trim()) params.keyword = keyword.value.trim()
     const res = await getDishList(params)
     // 后端 PageResult 契约是 { total, list }
     dishes.value = res?.list || []
-    if (tab.value === 'mine') mineTotal.value = res?.total ?? 0
+    if (onlyArchived.value) archivedCount.value = res?.total ?? 0
+    else if (tab.value === 'mine') mineTotal.value = res?.total ?? 0
     else libTotal.value = res?.total ?? 0
 
     // 在公用库中补充检索
@@ -208,18 +255,20 @@ async function load() {
 // 两个 tab 的数量和被隐藏的数量，都是轻请求（pageSize=1 只为拿 total）
 async function loadCounts() {
   try {
-    const [mine, lib, hid] = await Promise.all([
+    const [mine, lib, hid, archived] = await Promise.all([
       getDishList({ pageNum: 1, pageSize: 1, scope: 1 }),
       getDishList({ pageNum: 1, pageSize: 1, scope: 2 }),
-      getHiddenDishCount()
+      getHiddenDishCount(),
+      getDishList({ pageNum: 1, pageSize: 1, scope: 1, status: 3 })
     ])
     mineTotal.value = mine?.total ?? 0
     libTotal.value = lib?.total ?? 0
     hiddenCount.value = hid?.count ?? 0
+    archivedCount.value = archived?.total ?? 0
 
-    // 全部归档或尚未创建菜谱时展示公用推荐
-    if (!autoSwitched && !pickMode.value && !keyword.value.trim()
-        && mineTotal.value === 0 && libTotal.value > 0) {
+    // 尚无家庭菜谱时展示公用推荐，保留已有归档的恢复入口
+    if (!autoSwitched && tab.value === 'mine' && !onlyArchived.value && !pickMode.value && !keyword.value.trim()
+        && mineTotal.value === 0 && archivedCount.value === 0 && libTotal.value > 0) {
       autoSwitched = true
       tab.value = 'lib'
       load()
@@ -231,8 +280,55 @@ async function loadCounts() {
 
 function switchTab(t) {
   if (tab.value === t) return
+  onlyArchived.value = false
   tab.value = t
   load()
+}
+
+function openArchived() {
+  clearTimeout(searchTimer)
+  onlyArchived.value = true
+  keyword.value = ''
+  load()
+}
+
+function closeArchived() {
+  onlyArchived.value = false
+  load()
+}
+
+// 归档仅更新状态，保留历史引用。
+function archiveOne(d) {
+  uni.showModal({
+    title: `归档「${d.name}」？`,
+    content: '归档后不再显示在常用菜谱中，历史订单和烹饪记录将保留，可在已归档列表中恢复。',
+    confirmText: '归档',
+    confirmColor: '#c0392b',
+    success: async (res) => {
+      if (!res.confirm) return
+      try {
+        await updateDishStatus(d.id, 3)
+        uni.showToast({ title: '已归档', icon: 'none' })
+        dishes.value = dishes.value.filter((x) => x.id !== d.id)
+        mineTotal.value = Math.max(0, (mineTotal.value ?? 1) - 1)
+        archivedCount.value += 1
+      } catch (e) {
+        // request 层已提示
+      }
+    }
+  })
+}
+
+async function restoreOne(d) {
+  try {
+    await updateDishStatus(d.id, 1)
+    uni.showToast({ title: '已恢复', icon: 'none' })
+    dishes.value = dishes.value.filter((x) => x.id !== d.id)
+    archivedCount.value = Math.max(0, archivedCount.value - 1)
+    loadCounts()
+  } catch (e) {
+    // request 层已提示
+  }
 }
 
 // 输入就搜，不用按回车；清掉输入回到全量
@@ -247,20 +343,43 @@ function clearKeyword() {
 }
 
 // 公用菜拿一份到自己家，之后改它、归档都只影响自己家
+// 已经拿过一次的，后端会返回原来那道（created=false），不能再复制一份同名的出来
 async function importOne(d) {
   try {
-    await importDish(d.id)
-    uni.showToast({ title: `「${d.name}」加进我家了`, icon: 'none' })
+    const res = await importDish(d.id)
+    if (res && res.created === false) {
+      uni.showToast({ title: `我家已经有「${res.name || d.name}」了`, icon: 'none' })
+    } else {
+      uni.showToast({ title: `「${d.name}」加进我家了`, icon: 'none' })
+    }
     tab.value = 'mine'
-    load()
+    await load()
+    pinToTop(res?.id || d.id)
   } catch (e) {
     // request 层已提示
   }
 }
 
+// 将刚保存或导入的菜谱置顶。
+function pinToTop(id) {
+  const i = dishes.value.findIndex((d) => Number(d.id) === Number(id))
+  if (i > 0) dishes.value.unshift(dishes.value.splice(i, 1)[0])
+}
+
 function onLong(d) {
-  if (pickMode.value || orderMode.value || tab.value === 'mine') {
+  if (onlyArchived.value) return
+  if (pickMode.value || orderMode.value) {
     copySearch(d)
+    return
+  }
+  if (tab.value === 'mine') {
+    uni.showActionSheet({
+      itemList: ['复制菜名', '归档这道菜'],
+      success: (res) => {
+        if (res.tapIndex === 1) archiveOne(d)
+        else copySearch(d)
+      }
+    })
     return
   }
   uni.showActionSheet({
@@ -302,10 +421,11 @@ async function restoreAll() {
 }
 
 function onAdd() {
-  uni.navigateTo({ url: '/pages/dish/edit' })
+  uni.navigateTo({ url: '/pages/dish/edit?back=list' })
 }
 
 async function onOpen(d) {
+  if (onlyArchived.value) return
   if (orderMode.value) {
     togglePick(d)
     return
@@ -335,10 +455,19 @@ async function onOpen(d) {
 /* ------------------------------------------------ 多选点单 */
 
 // 随手记一道：只在编辑页填名字，存完（onShow 会重载）还能接着选
-// 新建时用搜索词预填菜名
+// 搜过的话把搜索词带过去当菜名；带着「回来怎么用」的上下文，记完才能直接接上
 function goQuickAdd() {
   const kw = keyword.value.trim()
-  uni.navigateTo({ url: '/pages/dish/edit?quick=1' + (kw ? '&name=' + encodeURIComponent(kw) : '') })
+  const parts = ['quick=1']
+  if (kw) parts.push('name=' + encodeURIComponent(kw))
+  if (orderMode.value) {
+    parts.push('back=pick')
+  } else if (pickMode.value === 'add' && orderId.value) {
+    parts.push('back=add', 'orderId=' + orderId.value)
+  } else {
+    parts.push('back=list')
+  }
+  uni.navigateTo({ url: '/pages/dish/edit?' + parts.join('&') })
 }
 
 function startOrder() {
@@ -406,6 +535,24 @@ function meatText(m) {
   &__text {
     font-size: 24rpx;
     color: $fd-primary;
+  }
+}
+
+/* 已归档菜谱 */
+.archbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: $fd-gap-md;
+
+  &__back {
+    font-size: 26rpx;
+    color: $fd-primary;
+  }
+
+  &__title {
+    font-size: 24rpx;
+    color: $fd-text-weak;
   }
 }
 
