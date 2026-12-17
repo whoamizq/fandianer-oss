@@ -10,18 +10,23 @@
     <!-- 没活干 -->
     <view v-if="empty" class="cook__empty">
       <text class="cook__empty-icon">🍳</text>
-      <text class="cook__empty-text">今天没有要做</text>
-      <text class="cook__empty-sub">等有人点单，或者自己去点一道</text>
-      <view class="cook__empty-btn" @tap="goHome">去点一餐</view>
+      <text class="cook__empty-text">当前没有可制作的菜品</text>
+      <text class="cook__empty-sub">返回首页查看其他订单</text>
+      <view class="cook__empty-btn" @tap="goHome">返回首页</view>
     </view>
 
-    <template v-else>
+    <view v-else-if="loadFailed" class="cook__empty">
+      <text class="cook__empty-text">无法读取制作进度</text>
+      <view class="cook__empty-btn" @tap="boot">重新加载</view>
+    </view>
+
+    <template v-else-if="loaded">
       <!-- 阶段 -->
       <view class="cook__stage">
         <text class="cook__stage-name">{{ stageName }}</text>
         <text class="cook__timer">{{ timerText }}</text>
         <text v-if="paused" class="cook__paused">已暂停</text>
-        <text v-else-if="notStarted" class="cook__paused">按下去开始算时间</text>
+        <text v-else-if="notStarted" class="cook__paused">{{ busy ? '正在启动计时' : '计时未启动，请点击重试' }}</text>
       </view>
 
       <!-- 进度点 -->
@@ -62,6 +67,9 @@ const paused = ref(false)
 const busy = ref(false)
 const empty = ref(false)
 const loaded = ref(false)
+const loadFailed = ref(false)
+let orderId = 0
+let disposed = false
 
 // 计时只认「服务端秒数 + 本地流逝」，绝不在 setInterval 里累加
 const syncedElapsed = ref(0)
@@ -76,13 +84,13 @@ const stageName = computed(() =>
   notStarted.value ? '准备开始' : STAGE_NAMES[stageIndex.value] || '完成'
 )
 const mainText = computed(() => {
-  if (notStarted.value) return '开火'
+  if (notStarted.value) return busy.value ? '启动中…' : '开始备菜'
   if (stageType.value >= 3) return '完成'
   return stageType.value === 1 ? '备好了，下锅' : '炒好了，收尾'
 })
 
 const elapsedSeconds = computed(() => {
-  if (paused.value || !syncedAt.value) return syncedElapsed.value
+  if (notStarted.value || paused.value || !syncedAt.value) return syncedElapsed.value
   return syncedElapsed.value + Math.floor((nowTs.value - syncedAt.value) / 1000)
 })
 
@@ -95,18 +103,26 @@ const timerText = computed(() => {
 onLoad((q) => {
   statusBarHeight.value = uni.getStorageSync('statusBarHeight') || 20
   if (q.dishName) dishName.value = decodeURIComponent(q.dishName)
-  if (q.sessionId) sessionId.value = Number(q.sessionId)
+  if (q.sessionId != null) sessionId.value = Number(q.sessionId)
+  if (q.orderId != null) orderId = Number(q.orderId)
+  if ((q.sessionId != null && !sessionId.value) || (q.orderId != null && !orderId)) {
+    empty.value = true
+    return
+  }
   boot()
 })
 
 onShow(() => {
   startTick()
   // 从后台回来重新对一次时，避免手机睡过去少算
-  if (loaded.value && sessionId.value) resync()
+  if (loaded.value && !busy.value && sessionId.value) resync()
 })
 
 onHide(() => stopTick())
-onUnmounted(() => stopTick())
+onUnmounted(() => {
+  disposed = true
+  stopTick()
+})
 
 function startTick() {
   stopTick()
@@ -123,41 +139,54 @@ function stopTick() {
 }
 
 async function boot() {
+  loadFailed.value = false
+  let session
   if (sessionId.value) {
-    const vo = await safe(() => cookDetail(sessionId.value))
-    if (vo) return apply(vo)
+    // 指定会话不可用时禁止回退到其他菜品。
+    session = await safe(() => cookDetail(sessionId.value))
+  } else {
+    const list = await safe(() => cookTodo())
+    session = orderId ? list?.find((s) => s.orderId === orderId) : list?.[0]
+    if (list && !session) {
+      empty.value = true
+      return
+    }
   }
-  const list = await safe(() => cookTodo())
-  const first = list && list.length ? list[0] : null
-  if (!first) {
-    empty.value = true
-    loaded.value = true
+  if (disposed) return
+  if (!session) {
+    loadFailed.value = true
     return
   }
-  apply(first)
+  apply(session)
+  if (!empty.value && notStarted.value) await start()
 }
 
 async function resync() {
+  busy.value = true
   const vo = await safe(() => cookDetail(sessionId.value))
-  if (vo) apply(vo, true)
+  if (vo) apply(vo)
+  busy.value = false
 }
 
 /** 把服务端返回的会话铺到界面上 */
-function apply(vo, keepLocalTimer = false) {
+function apply(vo) {
+  // 仅等待中的会话可以启动。已结束的会话没有当前阶段。
+  const waiting = vo.status === 0 && !vo.currentStageType && !vo.paused && vo.orderDishId
+  const active = [1, 2, 3].includes(vo.status)
+  if (!waiting && !active) {
+    empty.value = true
+    loaded.value = false
+    return
+  }
   sessionId.value = vo.id || 0
   orderDishId.value = vo.orderDishId || 0
   dishName.value = vo.dishName || dishName.value
   paused.value = !!vo.paused
 
-  // 待开始 = 还没有任何阶段
-  stageType.value = vo.currentStageType || 0
-  if (!stageType.value && vo.status === 2) stageType.value = 1
-
-  if (!keepLocalTimer || !syncedAt.value) {
-    syncedElapsed.value = vo.elapsedSeconds || 0
-    syncedAt.value = Date.now()
-    nowTs.value = syncedAt.value
-  }
+  stageType.value = vo.currentStageType || vo.status
+  syncedElapsed.value = vo.elapsedSeconds || 0
+  syncedAt.value = Date.now()
+  nowTs.value = syncedAt.value
   empty.value = false
   loaded.value = true
 }
@@ -188,10 +217,12 @@ async function onMain() {
 }
 
 async function start() {
+  if (busy.value || !loaded.value || !notStarted.value || !orderDishId.value) return
   busy.value = true
   const vo = await safe(() => cookStart(orderDishId.value))
   busy.value = false
-  if (!vo) return
+  if (!vo || disposed) return
+  if (vo.status === 1 && !vo.paused) uni.showToast({ title: '开始备菜计时', icon: 'none' })
   // #ifdef MP-WEIXIN
   uni.vibrateShort({ type: 'medium' })
   // #endif
@@ -237,6 +268,7 @@ async function finish() {
 }
 
 function goBack() {
+  if (!loaded.value || notStarted.value) return uni.navigateBack()
   uni.showModal({
     title: paused.value ? '离开会暂停计时' : '先暂停再走？',
     content: '回来可以接着算，时间不会丢',

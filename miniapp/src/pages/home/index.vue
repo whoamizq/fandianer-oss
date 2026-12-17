@@ -69,7 +69,7 @@
           <text class="pending__title">{{ pendingOrder.status === 0 ? '有人点了：' : '今天要做：' }}{{ pendingTitle }}</text>
           <text class="pending__sub">{{ pendingSub }}</text>
         </view>
-        <text class="pending__go">{{ pendingOrder.status === 0 ? '接单 →' : '开火 →' }}</text>
+        <text class="pending__go">{{ needsAccept ? '接单并备菜 →' : '进厨房 →' }}</text>
       </view>
       <view class="pending__ops">
         <text class="pending__op pending__op--money" @tap="editCost">
@@ -79,6 +79,12 @@
         <text class="pending__op" @tap="replaceDish">换一道</text>
         <text class="pending__op" @tap="changeServings">{{ pendingOrder.servings > 2 ? '改份数（' + pendingOrder.servings + '份）' : '来人吃饭' }}</text>
         <text class="pending__op pending__op--warn" @tap="cancelOrder">不做了</text>
+      </view>
+    </view>
+    <view v-else-if="resumeSession" class="pending">
+      <view class="pending__top" @tap="goCook">
+        <text class="pending__title">{{ resumeSession.dishName }}</text>
+        <text class="pending__go">{{ resumeSession.status === 0 ? '开始备菜' : '继续制作' }} →</text>
       </view>
     </view>
   </view>
@@ -93,6 +99,7 @@ import {
   randomReject,
   getHabits,
   orderPending,
+  cookTodo,
   orderAccept,
   orderCancel,
   orderServings,
@@ -107,6 +114,9 @@ const dishes = ref([])
 const selectedId = ref(0)
 const habits = ref([])
 const pendingOrder = ref(null)
+const needsAccept = computed(() => [0, 5].includes(pendingOrder.value?.status))
+const resumeSession = ref(null)
+const enteringKitchen = ref(false)
 const mode = ref('recommend') // recommend 三选一 / random 随机一道
 const mealType = ref(1)
 const pickId = ref(0) // 随机模式下命中的那张牌，接受时要带上
@@ -132,9 +142,9 @@ const pendingSub = computed(() => {
   if (!o) return ''
   // 同一天同一餐的第二顿，得说清楚是哪一顿，不然会以为卡片重复了
   const tag = o.round > 1 ? `第${cnNum(o.round)}顿 · ` : ''
-  if (o.status === 0) return `${tag}还没接单，接了就能开火`
-  if (o.status === 2) return `${tag}有菜被换过，需要重新接单`
-  return `${tag}已接单，随时可以开火`
+  if (o.status === 0) return `${tag}接单后自动开始备菜计时`
+  if (o.status === 5) return `${tag}有菜被换过，需要重新接单`
+  return `${tag}进入厨房后自动开始备菜计时`
 })
 
 function cnNum(n) {
@@ -190,8 +200,14 @@ async function loadAll() {
 // 待做订单单独拉，失败不影响上面的菜卡
 async function loadPending() {
   try {
+    resumeSession.value = null
     const list = await orderPending()
-    pendingOrder.value = list && list.length ? list[0] : null
+    pendingOrder.value = list?.[0] || null
+    // 开始计时后订单不再出现在待接单列表，保留继续制作的入口。
+    if (!pendingOrder.value) {
+      const sessions = await cookTodo()
+      resumeSession.value = sessions?.[0] || null
+    }
   } catch (e) {
     pendingOrder.value = null
   }
@@ -294,24 +310,22 @@ function goPickFromLib() {
 }
 
 async function goCook() {
-  const o = pendingOrder.value
-  if (!o) return
-  // 待接单（含被换菜退回的）先接单，接完再进计时页
-  if (o.status === 0 || o.status === 2) {
-    try {
-      await orderAccept(o.id)
-      uni.showToast({ title: '接了，开火吧', icon: 'none' })
-    } catch (e) {
-      return
-    }
+  if (enteringKitchen.value) return
+  const order = pendingOrder.value
+  const sessionId = order ? order.dishes?.[0]?.sessionId : resumeSession.value?.id
+  if (!order && !sessionId) return
+  enteringKitchen.value = true
+  try {
+    if (needsAccept.value) await orderAccept(order.id)
+    // 接单后按原订单查找会话，避免列表刷新后启动其他订单。
+    const query = sessionId ? `sessionId=${sessionId}` : `orderId=${order.id}`
+    await uni.navigateTo({ url: '/pages/cook/index?' + query })
+  } catch {
+    // 请求层已提示错误，重新获取接单状态。
     await loadPending()
+  } finally {
+    enteringKitchen.value = false
   }
-  const s = pendingOrder.value?.dishes?.[0]
-  if (s && s.sessionId) {
-    uni.navigateTo({ url: `/pages/cook/index?sessionId=${s.sessionId}&dishName=${encodeURIComponent(s.name)}` })
-    return
-  }
-  uni.navigateTo({ url: '/pages/cook/index' })
 }
 
 /** 加一道：进菜谱列表的选择模式，选完直接落到这单里 */

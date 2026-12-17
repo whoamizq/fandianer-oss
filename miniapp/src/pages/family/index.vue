@@ -55,6 +55,7 @@ import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { familyInfo, familyCreate, familyJoin, familyInvite } from '@/api'
 import { useUserStore } from '@/stores/user'
+import { deferNav } from '@/utils/nav'
 
 const userStore = useUserStore()
 const info = ref(null)
@@ -67,7 +68,7 @@ onShow(load)
 
 async function load() {
   if (!userStore.isLogin) {
-    uni.reLaunch({ url: '/pages/login/index' })
+    deferNav('reLaunch', '/pages/login/index')
     return
   }
   try {

@@ -6,6 +6,8 @@
  * - 所有失败都 reject，页面自己决定是弹提示还是走降级
  */
 
+import { deferNav } from './nav'
+
 // H5 开发服务器通过 Vite 代理 /api，小程序使用完整地址。
 let defaultUrl = 'http://127.0.0.1:8080'
 // #ifdef H5
@@ -58,8 +60,6 @@ export function clearToken() {
   uni.removeStorageSync(TOKEN_KEY)
 }
 
-let redirecting = false
-
 /**
  * GET 参数里把 undefined / null / 空串剔掉。
  * 不剔的话 uni.request 会把它们拼成字符串 "undefined"，后端
@@ -77,17 +77,8 @@ function dropEmpty(data) {
 }
 
 function toLogin() {
-  if (redirecting) return
-  redirecting = true
   clearToken()
-  uni.reLaunch({
-    url: LOGIN_PAGE,
-    complete: () => {
-      setTimeout(() => {
-        redirecting = false
-      }, 500)
-    }
-  })
+  deferNav('reLaunch', LOGIN_PAGE)
 }
 
 export function request(options) {

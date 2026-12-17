@@ -346,7 +346,7 @@ export function orderList(date) {
 }
 
 export function orderPending() {
-  if (USE_MOCK) return sleep(100).then(() => [mockOrderVO()])
+  if (USE_MOCK) return sleep(100).then(() => mockCookStore[1]?.status ? [] : [mockOrderVO()])
   return get('/api/app/order/pending')
 }
 
@@ -483,6 +483,16 @@ export function searchIngredient(keyword) {
 
 const mockCookStore = {}
 let mockSessionSeq = 100
+let mockRunningSince = 0
+
+function syncMockTimer(session) {
+  if (mockRunningSince) {
+    const seconds = Math.floor((Date.now() - mockRunningSince) / 1000)
+    session.elapsedSeconds += seconds
+    mockRunningSince += seconds * 1000
+  }
+  return session
+}
 
 function mockSessionVO(o = {}) {
   return {
@@ -492,7 +502,7 @@ function mockSessionVO(o = {}) {
     dishId: 1,
     dishName: '番茄炒蛋',
     coverUrl: '',
-    status: 1,
+    status: 0,
     statusText: '待开始',
     startTime: null,
     elapsedSeconds: 0,
@@ -514,25 +524,27 @@ export function cookTodo() {
   if (USE_MOCK) {
     const id = 1
     if (!mockCookStore[id]) mockCookStore[id] = mockSessionVO({ id })
-    return sleep(100).then(() => [mockCookStore[id]])
+    return sleep(100).then(() => mockCookStore[id].status >= 4 ? [] : [mockCookStore[id]])
   }
   return get('/api/app/cook/todo')
 }
 
 export function cookDetail(sessionId) {
-  if (USE_MOCK) return sleep(80).then(() => mockCookStore[sessionId] || mockSessionVO({ id: sessionId }))
+  if (USE_MOCK) return sleep(80).then(() => syncMockTimer(mockCookStore[sessionId] || mockSessionVO({ id: sessionId })))
   return get('/api/app/cook/detail', { sessionId })
 }
 
 export function cookStart(orderDishId) {
   if (USE_MOCK) {
     const id = 1
+    if (mockCookStore[id]?.status) return sleep(80).then(() => syncMockTimer(mockCookStore[id]))
     const now = new Date()
+    mockRunningSince = now.getTime()
     const at = `${ymd(now)}T${hms(now)}`
     mockCookStore[id] = mockSessionVO({
       id,
       orderDishId,
-      status: 2,
+      status: 1,
       statusText: '备菜中',
       startTime: at,
       currentStageType: 1,
@@ -548,6 +560,8 @@ export function cookStage(sessionId, stageType) {
   if (USE_MOCK) {
     const s = mockCookStore[sessionId] || mockSessionVO({ id: sessionId })
     const names = { 1: '备菜', 2: '烹饪', 3: '收尾', 4: '完成' }
+    syncMockTimer(s)
+    s.status = stageType
     s.currentStageType = stageType
     s.currentStageText = names[stageType] || ''
     s.statusText = stageType === 4 ? '已完成' : `${s.currentStageText}中`
@@ -560,7 +574,11 @@ export function cookStage(sessionId, stageType) {
 export function cookPause(sessionId) {
   if (USE_MOCK) {
     const s = mockCookStore[sessionId]
-    if (s) s.paused = true
+    if (s) {
+      syncMockTimer(s)
+      mockRunningSince = 0
+      s.paused = true
+    }
     return sleep(80).then(() => s)
   }
   return post('/api/app/cook/pause', { sessionId })
@@ -569,7 +587,10 @@ export function cookPause(sessionId) {
 export function cookResume(sessionId) {
   if (USE_MOCK) {
     const s = mockCookStore[sessionId]
-    if (s) s.paused = false
+    if (s?.paused) {
+      mockRunningSince = Date.now()
+      s.paused = false
+    }
     return sleep(80).then(() => s)
   }
   return post('/api/app/cook/resume', { sessionId })
@@ -578,6 +599,8 @@ export function cookResume(sessionId) {
 export function cookFinish(sessionId) {
   if (USE_MOCK) {
     const s = mockCookStore[sessionId] || mockSessionVO({ id: sessionId })
+    syncMockTimer(s)
+    mockRunningSince = 0
     s.status = 4
     s.statusText = '已完成'
     s.totalSeconds = s.elapsedSeconds || 0
@@ -587,7 +610,11 @@ export function cookFinish(sessionId) {
 }
 
 export function cookAbort(sessionId) {
-  if (USE_MOCK) return sleep(100).then(() => mockSessionVO({ id: sessionId, status: 6, statusText: '已中止' }))
+  if (USE_MOCK) {
+    mockRunningSince = 0
+    mockCookStore[sessionId] = mockSessionVO({ id: sessionId, status: 5, statusText: '已中止' })
+    return sleep(100).then(() => mockCookStore[sessionId])
+  }
   return post('/api/app/cook/abort', { sessionId })
 }
 

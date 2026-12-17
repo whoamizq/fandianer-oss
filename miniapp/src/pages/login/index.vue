@@ -13,7 +13,7 @@
       <text class="login__tip">登录后可以创建家庭或通过邀请码加入</text>
     </view>
 
-    <view v-if="canSwitchServer" class="login__mock" @tap="editServer">设置开发服务器</view>
+    <view v-if="canSwitchServer" class="login__mock" @tap="editServer">开发服务器 · {{ serverAddress }}</view>
     <view v-if="mockMode" class="login__mock">{{ USE_MOCK ? '本地示例数据' : '开发环境 · 模拟登录' }}</view>
   </view>
 </template>
@@ -24,9 +24,12 @@ import { onLoad } from '@dcloudio/uni-app'
 import { useUserStore } from '@/stores/user'
 import { canSwitchServer, editServer } from '@/utils/devServer'
 import { USE_MOCK, MOCK_LOGIN, MOCK_LOGIN_CODE } from '@/api'
+import { BASE_URL, getCustomBaseUrl } from '@/utils/request'
+import { deferNav } from '@/utils/nav'
 
 const userStore = useUserStore()
 const loading = ref(false)
+const serverAddress = getCustomBaseUrl() || BASE_URL || '默认代理'
 const mockMode = USE_MOCK || MOCK_LOGIN
 
 onLoad(async () => {
@@ -63,7 +66,20 @@ async function handleLogin() {
     await userStore.login(code)
     routeAfterLogin()
   } catch (e) {
-    uni.showToast({ title: '登录失败，请重试', icon: 'none' })
+    if (!canSwitchServer) {
+      uni.showToast({ title: '登录失败，请重试', icon: 'none' })
+      return
+    }
+    uni.showModal({
+      title: '登录失败',
+      content: '请检查开发服务器地址和服务状态，或稍后重试。',
+      confirmText: '修改地址',
+      cancelText: '重试',
+      success: ({ confirm, cancel }) => {
+        if (confirm) editServer()
+        else if (cancel) handleLogin()
+      }
+    })
   } finally {
     loading.value = false
   }
@@ -71,11 +87,11 @@ async function handleLogin() {
 
 function routeAfterLogin() {
   if (userStore.hasFamily) {
-    uni.switchTab({ url: '/pages/home/index' })
+    deferNav('switchTab', '/pages/home/index')
     return
   }
   // 还没建家也没加入，先去建/加入，不然点单没地方落
-  uni.reLaunch({ url: '/pages/family/index' })
+  deferNav('reLaunch', '/pages/family/index')
 }
 </script>
 
@@ -127,6 +143,7 @@ function routeAfterLogin() {
   }
 
   &__mock {
+    overflow-wrap: anywhere;
     text-align: center;
     font-size: 22rpx;
     color: $fd-warning;
