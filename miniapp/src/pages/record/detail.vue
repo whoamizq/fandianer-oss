@@ -19,6 +19,22 @@
         </view>
       </view>
 
+      <!-- 这一顿的菜：计时是顿级的，菜只列出来并带各自的评分 -->
+      <view v-if="dishes.length" class="fd-card panel">
+        <text class="panel__title">这一顿的 {{ dishes.length }} 道菜</text>
+        <view v-for="d in dishes" :key="d.dishId + '-' + d.name" class="dish">
+          <image v-if="d.coverUrl" class="dish__cover" :src="mediaUrl(d.coverUrl)" mode="aspectFill" />
+          <view v-else class="dish__cover dish__cover--ph">{{ emojiOf(d.name) }}</view>
+          <view class="dish__mid">
+            <text class="dish__name">{{ d.name }}</text>
+            <text v-if="d.doneTime" class="dish__done">{{ clockOf(d.doneTime) }} 起锅</text>
+          </view>
+          <view class="dish__stars">
+            <text v-for="n in 5" :key="n" class="rate__star" :class="{ 'rate__star--on': n <= (d.rating || 0) }">★</text>
+          </view>
+        </view>
+      </view>
+
       <!-- 阶段拆解 -->
       <view class="fd-card panel">
         <text class="panel__title">时间花在哪一步</text>
@@ -53,8 +69,8 @@
         <text v-if="insight" class="panel__note">{{ insight }}</text>
       </view>
 
-      <!-- 评分 -->
-      <view class="fd-card panel">
+      <!-- 评分：老记录没有菜清单时才用这个兜底，新记录直接看上面的每道菜 -->
+      <view v-if="!dishes.length" class="fd-card panel">
         <text class="panel__title">用餐评价</text>
         <view class="rate">
           <text v-for="n in 5" :key="n" class="rate__star" :class="{ 'rate__star--on': n <= (sess.rating || 0) }">★</text>
@@ -96,6 +112,9 @@ const loading = ref(true)
 
 // 0 秒的阶段不显示，避免出现「备菜 0 秒 · 0%」这种空行
 const stages = computed(() => ((sess.value && sess.value.stages) || []).filter((s) => (s.seconds || 0) > 0))
+
+// 这一顿的菜：顿级计时后一条会话对应多道菜，各自带评分
+const dishes = computed(() => (sess.value && sess.value.dishes) || [])
 
 const hasPercent = computed(() => stages.value.some((s) => s.percent > 0))
 
@@ -422,6 +441,56 @@ function emojiOf(name) {
     font-size: 22rpx;
     color: $fd-text-weak;
     margin-left: $fd-gap-xs;
+  }
+}
+
+/* 这一顿的菜清单：左边缩略图，中间菜名和起锅时间，右边星星 */
+.dish {
+  display: flex;
+  align-items: center;
+  padding: $fd-gap-sm 0;
+
+  &__cover {
+    width: 72rpx;
+    height: 72rpx;
+    border-radius: $fd-radius-tag;
+    background: $fd-bg;
+    flex-shrink: 0;
+
+    &--ph {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 32rpx;
+    }
+  }
+
+  &__mid {
+    flex: 1;
+    margin-left: $fd-gap-sm;
+    display: flex;
+    flex-direction: column;
+  }
+
+  &__name {
+    font-size: 28rpx;
+    color: $fd-text;
+  }
+
+  &__done {
+    font-size: 20rpx;
+    color: $fd-text-weak;
+    margin-top: 4rpx;
+  }
+
+  &__stars {
+    display: flex;
+    flex-shrink: 0;
+
+    .rate__star {
+      font-size: 28rpx;
+      margin-right: 4rpx;
+    }
   }
 }
 

@@ -66,25 +66,19 @@
     <view v-if="pendingOrder" class="pending">
       <view class="pending__top" @tap="goCook">
         <view class="pending__left">
-          <text class="pending__title">{{ pendingOrder.status === 0 ? '有人点了：' : '今天要做：' }}{{ pendingTitle }}</text>
+          <text class="pending__title">{{ needAccept ? '有人点了：' : '' }}{{ pendingTitle }}</text>
           <text class="pending__sub">{{ pendingSub }}</text>
         </view>
-        <text class="pending__go">{{ needsAccept ? '接单并备菜 →' : '进厨房 →' }}</text>
+        <text class="pending__go">{{ goText }}</text>
       </view>
       <view class="pending__ops">
         <text class="pending__op pending__op--money" @tap="editCost">
           {{ costOf(pendingOrder) > 0 ? '这顿花了 ¥' + costOf(pendingOrder) : '记一下花了多少' }}
         </text>
         <text class="pending__op" @tap="addDish">加一道</text>
-        <text class="pending__op" @tap="replaceDish">换一道</text>
+        <text v-if="pendingOrder.status !== 2" class="pending__op" @tap="replaceDish">换一道</text>
         <text class="pending__op" @tap="changeServings">{{ pendingOrder.servings > 2 ? '改份数（' + pendingOrder.servings + '份）' : '来人吃饭' }}</text>
-        <text class="pending__op pending__op--warn" @tap="cancelOrder">不做了</text>
-      </view>
-    </view>
-    <view v-else-if="resumeSession" class="pending">
-      <view class="pending__top" @tap="goCook">
-        <text class="pending__title">{{ resumeSession.dishName }}</text>
-        <text class="pending__go">{{ resumeSession.status === 0 ? '开始备菜' : '继续制作' }} →</text>
+        <text v-if="pendingOrder.status !== 2" class="pending__op pending__op--warn" @tap="cancelOrder">不做了</text>
       </view>
     </view>
   </view>
@@ -99,7 +93,6 @@ import {
   randomReject,
   getHabits,
   orderPending,
-  cookTodo,
   orderAccept,
   orderCancel,
   orderServings,
@@ -114,13 +107,12 @@ const dishes = ref([])
 const selectedId = ref(0)
 const habits = ref([])
 const pendingOrder = ref(null)
-const needsAccept = computed(() => [0, 5].includes(pendingOrder.value?.status))
-const resumeSession = ref(null)
 const enteringKitchen = ref(false)
 const mode = ref('recommend') // recommend 三选一 / random 随机一道
 const mealType = ref(1)
 const pickId = ref(0) // 随机模式下命中的那张牌，接受时要带上
 const exhausted = ref(false) // 今天换牌次数到顶了
+const shownIds = ref([])
 
 const todayText = computed(() => {
   const d = new Date()
@@ -133,19 +125,44 @@ const pendingTitle = computed(() => {
   const o = pendingOrder.value
   if (!o || !o.dishes || !o.dishes.length) return ''
   const first = o.dishes[0].name
-  return o.dishes.length > 1 ? `${first} 等 ${o.dishes.length} 道` : first
+  const names = o.dishes.length > 1 ? `${first} 等 ${o.dishes.length} 道` : first
+  return o.status === 2 ? `正在做：${names}` : names
 })
 
-// 待接单 / 已接单 是两种完全不同的动作，卡片文案得跟着变
+// 待接单 / 已接单 / 正在做 是三种不同的动作，卡片文案得跟着变
 const pendingSub = computed(() => {
   const o = pendingOrder.value
   if (!o) return ''
   // 同一天同一餐的第二顿，得说清楚是哪一顿，不然会以为卡片重复了
-  const tag = o.round > 1 ? `第${cnNum(o.round)}顿 · ` : ''
-  if (o.status === 0) return `${tag}接单后自动开始备菜计时`
+  const roundTag = o.round > 1 ? `第${cnNum(o.round)}顿 · ` : ''
+  const dayTag = o.orderDate && o.orderDate !== todayStr()
+    ? `${Number(o.orderDate.slice(5, 7))}/${Number(o.orderDate.slice(8, 10))} 的单 · `
+    : ''
+  const tag = dayTag + roundTag
+  if (o.status === 2) return `${tag}点击「继续」查看制作进度`
+  if (o.status === 0) return `${tag}还没接单，接了就能开始做饭`
   if (o.status === 5) return `${tag}有菜被换过，需要重新接单`
-  return `${tag}进入厨房后自动开始备菜计时`
+  return `${tag}已接单，点「开始做饭」才开始计时`
 })
+
+// 0 待接单 / 5 部分换菜：这两种都要先接单；1 已接单、2 正在做都直接回厨房
+const needAccept = computed(() => {
+  const s = pendingOrder.value?.status
+  return s === 0 || s === 5
+})
+
+const goText = computed(() => {
+  const s = pendingOrder.value?.status
+  if (s === 0) return '接单 →'
+  if (s === 5) return '重新接单 →'
+  if (s === 2) return '继续 ›'
+  return '开始做饭 ›'
+})
+
+function todayStr() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 function cnNum(n) {
   return { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五' }[n] || n
@@ -184,10 +201,13 @@ function measureCapsule() {
 
 async function loadAll() {
   loading.value = true
+  // 重新进页面等于重新开局：换一批的「已看过」清单要清掉
+  shownIds.value = []
   try {
     const [list, hs] = await Promise.all([getRecommend(), getHabits(mealType.value)])
     dishes.value = list || []
     selectedId.value = dishes.value[0]?.id || 0
+    shownIds.value = (list || []).map((d) => d.id)
     habits.value = hs || []
   } catch (e) {
     dishes.value = []
@@ -200,14 +220,8 @@ async function loadAll() {
 // 待做订单单独拉，失败不影响上面的菜卡
 async function loadPending() {
   try {
-    resumeSession.value = null
     const list = await orderPending()
     pendingOrder.value = list?.[0] || null
-    // 开始计时后订单不再出现在待接单列表，保留继续制作的入口。
-    if (!pendingOrder.value) {
-      const sessions = await cookTodo()
-      resumeSession.value = sessions?.[0] || null
-    }
   } catch (e) {
     pendingOrder.value = null
   }
@@ -266,9 +280,21 @@ async function refresh() {
   }
   loading.value = true
   try {
-    const list = await getRecommend()
-    dishes.value = list || []
-    selectedId.value = dishes.value[0]?.id || 0
+    // 把已经看过的 id 带上，让后端排掉，才能真的换下一批
+    const list = shownIds.value.length >= 200 ? [] : await getRecommend({ exclude: shownIds.value.join(',') })
+    if (!list || !list.length) {
+      // 换到底了：清空重来，别让人按了没反应
+      shownIds.value = []
+      uni.showToast({ title: '今天换到头了，从头再来', icon: 'none' })
+      const again = await getRecommend()
+      dishes.value = again || []
+      selectedId.value = dishes.value[0]?.id || 0
+      shownIds.value = (again || []).map((d) => d.id)
+      return
+    }
+    dishes.value = list
+    selectedId.value = list[0]?.id || 0
+    shownIds.value = shownIds.value.concat(list.map((d) => d.id))
   } catch (e) {
     uni.showToast({ title: '没刷出来，再试一次', icon: 'none' })
   } finally {
@@ -310,18 +336,18 @@ function goPickFromLib() {
 }
 
 async function goCook() {
-  if (enteringKitchen.value) return
-  const order = pendingOrder.value
-  const sessionId = order ? order.dishes?.[0]?.sessionId : resumeSession.value?.id
-  if (!order && !sessionId) return
+  const o = pendingOrder.value
+  if (!o || enteringKitchen.value) return
   enteringKitchen.value = true
   try {
-    if (needsAccept.value) await orderAccept(order.id)
-    // 接单后按原订单查找会话，避免列表刷新后启动其他订单。
-    const query = sessionId ? `sessionId=${sessionId}` : `orderId=${order.id}`
-    await uni.navigateTo({ url: '/pages/cook/index?' + query })
+    if (needAccept.value) {
+      await orderAccept(o.id)
+      await loadPending()
+      uni.showToast({ title: '已接单，点击开始做饭后计时', icon: 'none' })
+      return
+    }
+    await uni.navigateTo({ url: '/pages/cook/index?orderId=' + o.id })
   } catch {
-    // 请求层已提示错误，重新获取接单状态。
     await loadPending()
   } finally {
     enteringKitchen.value = false

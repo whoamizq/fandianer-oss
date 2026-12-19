@@ -4,16 +4,16 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
- * 补录候选：最近几天的菜里，还没有「已完成」记录的那些。
+ * 补录候选：最近几天里还没记完成的那几顿。
  * <p>
- * 为什么要有这个接口：补录页不能靠前端翻 7 天的订单再自己判断哪道没记，
- * 那样一次要打七次接口、判断口径还散在页面里。判断放在服务端，前端只管展示。
+ * 顿级计时之后「一单一条」，所以这里也按订单给候选，不再按菜拆开。
+ * 判断放在服务端，前端只管展示——补录页不能靠前端翻 7 天订单再自己判断哪顿没记。
  */
 public record CookCandidateVO(
         Long orderId,
-        Long orderDishId,
-        Long dishId,
+        /** 「番茄炒蛋 等 3 道」 */
         String name,
+        Integer dishCount,
         LocalDate orderDate,
         Integer mealType,
         String mealTypeText,

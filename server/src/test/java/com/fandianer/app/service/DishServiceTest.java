@@ -96,6 +96,20 @@ class DishServiceTest {
     }
 
     @Test
+    void excludeSkipsVisibleNamesAcrossScopesAndIgnoresInvalidIds() {
+        when(context.familyId()).thenReturn(7L);
+        when(families.selectById(7L)).thenReturn(new Family());
+        var another = dish(2L, 0L);
+        another.setName("青椒肉丝");
+        when(dishes.selectList(any())).thenReturn(List.of(dish(1L, 0L), dish(42L, 7L), another));
+
+        var result = service.recommend(3, null, " 42,invalid,,42");
+
+        assertEquals(1, result.size());
+        assertEquals(2L, result.get(0).id());
+    }
+
+    @Test
     void cannotArchivePublicTemplate() {
         when(context.familyId()).thenReturn(7L);
         when(dishes.selectById(1L)).thenReturn(dish(1L, 0L));

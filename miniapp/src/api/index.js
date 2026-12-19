@@ -168,8 +168,11 @@ export function dedupeByName(list, addedId = 0) {
 
 export function getRecommend(params = {}) {
   if (USE_MOCK) {
-    return getDishList({ status: 1, pageSize: 200 }).then(({ list }) =>
-      dedupeByName(list).slice(0, params.limit || 3))
+    const ids = new Set(String(params.exclude || '').split(',').map(Number))
+    return getDishList({ status: 1, pageSize: 200 }).then(({ list }) => {
+      const names = new Set(list.filter(d => ids.has(d.id)).map(d => d.name.trim().toLowerCase()))
+      return dedupeByName(list.filter(d => !names.has(d.name.trim().toLowerCase()))).slice(0, params.limit || 3)
+    })
   }
   return get('/api/app/dish/recommend', params)
 }
@@ -300,24 +303,15 @@ export async function createIngredient(payload) {
 
 /* ------------------------------------------------------------ 点单 */
 
+let mockCost = 0
+let mockAccepted = false
+
 function mockOrderVO(o = {}) {
-  const dishes = o.dishes || [
-    {
-      orderDishId: 1,
-      dishId: 1,
-      name: '番茄炒蛋',
-      coverUrl: '',
-      lunchScore: 3,
-      spicyLevel: 0,
-      estimateMinutes: 20,
-      isReplaced: 0,
-      rating: 0,
-      ratingNote: '',
-      sessionId: 1,
-      sessionStatus: 0,
-      sessionSeconds: 0
-    }
-  ]
+  const session = mockCookStore[1]
+  const dishes = (session?.dishes || MOCK_COOK_DISHES).map(d => ({
+    ...d, isReplaced: 0, rating: d.rating || 0, sessionId: session?.id, sessionStatus: session?.status
+  }))
+  const status = session ? (session.status >= 4 ? 3 : 2) : (mockAccepted ? 1 : 0)
   return {
     id: 1,
     orderDate: today(),
@@ -325,8 +319,9 @@ function mockOrderVO(o = {}) {
     mealTypeText: '午餐',
     round: 1,
     servings: 2,
-    status: 1,
-    statusText: '已接单',
+    status,
+    statusText: ['待接单', '已接单', '制作中', '已完成'][status],
+    costAmount: mockCost,
     source: 1,
     note: '',
     dishCount: dishes.length,
@@ -346,7 +341,7 @@ export function orderList(date) {
 }
 
 export function orderPending() {
-  if (USE_MOCK) return sleep(100).then(() => mockCookStore[1]?.status ? [] : [mockOrderVO()])
+  if (USE_MOCK) return sleep(100).then(() => mockCookStore[1]?.status >= 4 ? [] : [mockOrderVO()])
   return get('/api/app/order/pending')
 }
 
@@ -361,7 +356,10 @@ export function orderCreate(payload) {
 }
 
 export function orderAccept(id) {
-  if (USE_MOCK) return sleep(120).then(() => true)
+  if (USE_MOCK) {
+    mockAccepted = true
+    return sleep(120).then(() => true)
+  }
   return post('/api/app/order/accept', { id })
 }
 
@@ -381,7 +379,11 @@ export function orderReplace(payload) {
 }
 
 export function orderRate(payload) {
-  if (USE_MOCK) return sleep(120).then(() => true)
+  if (USE_MOCK) {
+    const dish = mockCookStore[1]?.dishes.find(d => d.orderDishId === payload.orderDishId)
+    if (dish) dish.rating = payload.rating
+    return sleep(120).then(() => true)
+  }
   return post('/api/app/order/rate', payload)
 }
 
@@ -393,7 +395,10 @@ export function orderServings(id, servings) {
 
 /** 记这一餐花了多少钱，amount 传 0 等于没记 */
 export function orderCost(id, amount) {
-  if (USE_MOCK) return sleep(120).then(() => true)
+  if (USE_MOCK) {
+    mockCost = Number(amount)
+    return sleep(120).then(() => true)
+  }
   return post('/api/app/order/cost', { id, amount })
 }
 
@@ -479,7 +484,7 @@ export function searchIngredient(keyword) {
   return get('/api/app/ingredient/list', keyword ? { keyword } : {})
 }
 
-/* ------------------------------------------------------------ 做饭计时 */
+/* ------------------------------------------------------------ 做饭计时（顿级） */
 
 const mockCookStore = {}
 let mockSessionSeq = 100
@@ -494,13 +499,20 @@ function syncMockTimer(session) {
   return session
 }
 
+const MOCK_COOK_DISHES = [
+  { orderDishId: 1, dishId: 1, name: '番茄炒蛋', coverUrl: '', estimateMinutes: 20, done: false, doneTime: null },
+  { orderDishId: 2, dishId: 9, name: '蒜蓉西兰花', coverUrl: '', estimateMinutes: 15, done: false, doneTime: null }
+]
+
 function mockSessionVO(o = {}) {
   return {
     id: mockSessionSeq,
     orderId: 1,
-    orderDishId: 1,
-    dishId: 1,
-    dishName: '番茄炒蛋',
+    orderDate: today(),
+    mealType: 1,
+    mealTypeText: '午餐',
+    round: 1,
+    title: '番茄炒蛋 等 2 道',
     coverUrl: '',
     status: 0,
     statusText: '待开始',
@@ -512,9 +524,10 @@ function mockSessionVO(o = {}) {
     currentStageType: 0,
     currentStageText: '',
     currentStageElapsed: 0,
-    estimateMinutes: 20,
+    estimateMinutes: 35,
     isAbnormal: 0,
     isManual: 0,
+    dishes: JSON.parse(JSON.stringify(MOCK_COOK_DISHES)),
     stages: [],
     ...o
   }
@@ -522,9 +535,8 @@ function mockSessionVO(o = {}) {
 
 export function cookTodo() {
   if (USE_MOCK) {
-    const id = 1
-    if (!mockCookStore[id]) mockCookStore[id] = mockSessionVO({ id })
-    return sleep(100).then(() => mockCookStore[id].status >= 4 ? [] : [mockCookStore[id]])
+    const s = mockCookStore[1]
+    return sleep(100).then(() => !mockAccepted || s?.status >= 4 ? [] : [s || mockSessionVO({ id: null })])
   }
   return get('/api/app/cook/todo')
 }
@@ -534,16 +546,25 @@ export function cookDetail(sessionId) {
   return get('/api/app/cook/detail', { sessionId })
 }
 
-export function cookStart(orderDishId) {
+/** 厨房页按订单进：还没开始做饭时会话是 null，返回一个「待开始」的壳 */
+export function cookDetailByOrder(orderId) {
   if (USE_MOCK) {
-    const id = 1
-    if (mockCookStore[id]?.status) return sleep(80).then(() => syncMockTimer(mockCookStore[id]))
+    const hit = Object.values(mockCookStore).find((s) => Number(s.orderId) === Number(orderId))
+    return sleep(80).then(() => hit ? syncMockTimer(hit) : mockSessionVO({ id: null, orderId, status: 0, statusText: '待开始' }))
+  }
+  return get('/api/app/cook/detail', { orderId })
+}
+
+export function cookStart(orderId) {
+  if (USE_MOCK) {
+    const id = Number(orderId)
+    if (mockCookStore[id]) return cookDetail(id)
     const now = new Date()
     mockRunningSince = now.getTime()
     const at = `${ymd(now)}T${hms(now)}`
     mockCookStore[id] = mockSessionVO({
       id,
-      orderDishId,
+      orderId,
       status: 1,
       statusText: '备菜中',
       startTime: at,
@@ -553,7 +574,21 @@ export function cookStart(orderDishId) {
     })
     return sleep(150).then(() => mockCookStore[id])
   }
-  return post('/api/app/cook/start', { orderDishId })
+  return post('/api/app/cook/start', { orderId })
+}
+
+/** 勾一道菜「好了」，纯进度标记 */
+export function cookDishDone({ orderId, orderDishId, done = true }) {
+  if (USE_MOCK) {
+    const hit = Object.values(mockCookStore).find((s) => Number(s.orderId) === Number(orderId))
+    if (hit) {
+      hit.dishes = hit.dishes.map((d) =>
+        d.orderDishId === orderDishId ? { ...d, done, doneTime: done ? `${today()}T19:10:00` : null } : d
+      )
+    }
+    return sleep(100).then(() => hit || mockSessionVO({ orderId }))
+  }
+  return post('/api/app/cook/dish-done', { orderId, orderDishId, done })
 }
 
 export function cookStage(sessionId, stageType) {
@@ -571,17 +606,19 @@ export function cookStage(sessionId, stageType) {
   return post('/api/app/cook/stage', { sessionId, stageType })
 }
 
-export function cookPause(sessionId) {
+/** auto=true 表示「离开页面自动停的」，后端据此决定回来时能不能直接续上 */
+export function cookPause(sessionId, auto = false) {
   if (USE_MOCK) {
     const s = mockCookStore[sessionId]
-    if (s) {
+    if (s && !s.paused) {
       syncMockTimer(s)
       mockRunningSince = 0
       s.paused = true
+      s.pausedAuto = !!auto
     }
     return sleep(80).then(() => s)
   }
-  return post('/api/app/cook/pause', { sessionId })
+  return post('/api/app/cook/pause', { sessionId, auto })
 }
 
 export function cookResume(sessionId) {
@@ -590,6 +627,7 @@ export function cookResume(sessionId) {
     if (s?.paused) {
       mockRunningSince = Date.now()
       s.paused = false
+      s.pausedAuto = false
     }
     return sleep(80).then(() => s)
   }
@@ -627,12 +665,12 @@ export function cookManualCandidates(days = 7) {
   if (USE_MOCK) {
     return sleep(100).then(() => [
       {
-        orderId: 101, orderDishId: 301, dishId: 1, name: '番茄炒蛋',
+        orderId: 101, name: '番茄炒蛋 等 2 道', dishCount: 2,
         orderDate: dayShift(-1), mealType: 2, mealTypeText: '晚餐', round: 1, servings: 2,
-        orderStatus: 1, orderStatusText: '接了还没开火', sessionId: null, sessionStatus: null, startTime: null
+        orderStatus: 1, orderStatusText: '接了还没开始', sessionId: null, sessionStatus: null, startTime: null
       },
       {
-        orderId: 102, orderDishId: 302, dishId: 2, name: '蒜蓉西兰花',
+        orderId: 102, name: '蒜蓉西兰花', dishCount: 1,
         orderDate: dayShift(-2), mealType: 1, mealTypeText: '午餐', round: 1, servings: 2,
         orderStatus: 2, orderStatusText: '正在做', sessionId: 9001, sessionStatus: 2, startTime: null
       }
@@ -702,11 +740,14 @@ function mockStages(total) {
 }
 
 function mockRecord(id, dishName, total, extra = {}) {
+  const dishes = (extra.dishes || [{ dishId: id, name: dishName, coverUrl: '', rating: 0, doneTime: null }])
   return {
     sessionId: id,
-    dishId: id,
+    orderId: id,
+    mealTypeText: '晚餐',
     dishName,
     coverUrl: '',
+    dishCount: dishes.length,
     totalSeconds: total,
     totalMinutes: Math.round(total / 60),
     pauseSeconds: 0,
@@ -714,6 +755,7 @@ function mockRecord(id, dishName, total, extra = {}) {
     endTime: `${dayShift(0)}T18:40:00`,
     manual: false,
     stages: mockStages(total),
+    dishes,
     ...extra
   }
 }
@@ -726,8 +768,14 @@ const MOCK_DAILY = {
     friedCount: 0,
     streakDays: 6,
     sessions: [
-      mockRecord(12, '番茄炒蛋', 1580, { rating: 5, pauseSeconds: 66, endTime: `${dayShift(0)}T18:42:10` }),
-      mockRecord(13, '蒜蓉西兰花', 720, { rating: 4, endTime: `${dayShift(0)}T18:55:30` })
+      mockRecord(12, '番茄炒蛋 等 2 道', 1580, {
+        pauseSeconds: 66,
+        endTime: `${dayShift(0)}T18:42:10`,
+        dishes: [
+          { dishId: 1, name: '番茄炒蛋', coverUrl: '', rating: 5, doneTime: `${dayShift(0)}T18:20:00` },
+          { dishId: 9, name: '蒜蓉西兰花', coverUrl: '', rating: 4, doneTime: `${dayShift(0)}T18:34:00` }
+        ]
+      })
     ]
   },
   [dayShift(-1)]: {
@@ -736,7 +784,7 @@ const MOCK_DAILY = {
     veggieText: '低',
     friedCount: 1,
     streakDays: 5,
-    sessions: [mockRecord(11, '土豆炖牛肉', 3120, { rating: 4, manual: true, endTime: `${dayShift(-1)}T19:10:00` })]
+    sessions: [mockRecord(11, '土豆炖牛肉', 3120, { manual: true, endTime: `${dayShift(-1)}T19:10:00` })]
   }
 }
 
@@ -746,12 +794,15 @@ export function getStatDaily(date) {
     const hit = MOCK_DAILY[key]
     const sessions = hit ? hit.sessions : []
     const totalSeconds = sessions.reduce((sum, s) => sum + s.totalSeconds, 0)
+    const dishCount = sessions.reduce((sum, s) => sum + (s.dishCount || 0), 0)
     return sleep(120).then(() => ({
       date: key,
       hasCook: sessions.length > 0,
       totalSeconds,
       totalMinutes: Math.round(totalSeconds / 60),
-      dishCount: sessions.length,
+      dishCount,
+      mealCount: sessions.length,
+      // 平均一顿，不是平均一道菜
       avgSeconds: sessions.length ? Math.round(totalSeconds / sessions.length) : 0,
       veggieLevel: hit ? hit.veggieLevel : 0,
       veggieText: hit ? hit.veggieText : '暂无',
@@ -792,7 +843,6 @@ export function getStatWeekly(weekStart) {
         friedCount: 0,
         streakDays: 0,
         topDish: null,
-        improveMinutes: null,
         sentences: ['本周还没开火，去点一道菜吧。'],
         days
       }))
@@ -813,11 +863,10 @@ export function getStatWeekly(weekStart) {
       friedCount: 1,
       streakDays: 6,
       topDish: { dishId: 1, name: '番茄炒蛋', count: 2 },
-      improveMinutes: 8,
       sentences: [
         '本周做了 4 顿饭，平均 38 分钟。',
         '蔬菜占比 高，油炸 1 次。',
-        '最常做的是番茄炒蛋，你已经比第一次快了 8 分钟。'
+        '最常做的是番茄炒蛋，本周做了 2 次。'
       ],
       days
     }))

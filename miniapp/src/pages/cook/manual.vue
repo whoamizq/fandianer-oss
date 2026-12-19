@@ -1,26 +1,26 @@
 <template>
   <view class="fd-page manual">
-    <text class="lead">忘了点结束？填个大概总时长就行。补录会标上「补录」，阶段按 3 : 5 : 2 摊开，不进你的平均分——不然一次瞎填会把所有均值带偏。</text>
+    <text class="lead">忘了点结束？填个大概总时长就行，按「一顿」补。补录会标上「补录」，阶段按 3 : 5 : 2 摊开，不进你的平均分——不然一次瞎填会把所有均值带偏。</text>
 
     <view v-if="!loading && !list.length" class="empty">
       <text class="empty__big">最近 7 天没有要补的</text>
-      <text class="empty__sub">每道菜都有记录，挺好</text>
+      <text class="empty__sub">每顿都有记录，挺好</text>
     </view>
 
     <view v-for="g in groups" :key="g.key" class="group">
       <text class="group__head">{{ g.title }}</text>
       <view
         v-for="c in g.items"
-        :key="c.orderDishId"
+        :key="c.orderId"
         class="row"
-        :class="{ 'row--on': sel && sel.orderDishId === c.orderDishId }"
+        :class="{ 'row--on': sel && sel.orderId === c.orderId }"
         @tap="select(c)"
       >
         <view class="row__main">
           <text class="row__name">{{ c.name }}</text>
           <text class="row__sub">{{ tagOf(c) }}</text>
         </view>
-        <view class="row__dot" :class="{ 'row__dot--on': sel && sel.orderDishId === c.orderDishId }" />
+        <view class="row__dot" :class="{ 'row__dot--on': sel && sel.orderId === c.orderId }" />
       </view>
     </view>
 
@@ -132,7 +132,7 @@ async function submit() {
   }
   saving.value = true
   try {
-    await cookManual({ orderDishId: sel.value.orderDishId, totalSeconds: Math.round(m * 60) })
+    await cookManual({ orderId: sel.value.orderId, totalSeconds: Math.round(m * 60) })
     uni.showToast({ title: '补上了', icon: 'none' })
     sel.value = null
     await load()

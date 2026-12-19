@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,16 +35,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 做饭计时。
- * <p>
- * 只有一个原则：**时间以服务端为准，前端只做插值显示**。
- * 接口返回的 elapsedSeconds 是「到这一刻为止真的过了多久」，
- * 小程序本地只记「我拿到这个数的时间戳」，显示时再加差值。
- * 这样切后台、改手机时间、锁屏，都不会把耗时算错。
- * <p>
- * 暂停不落库成新字段，而是存在 Redis（cook:pause:{sessionId} = 暂停开始的毫秒数）。
- * 恢复或结算时把这段差值加进 pause_seconds。
- * 这样即使进程重启，只要 Redis 还在，暂停时长就不会丢。
+ * 每笔订单使用一条计时会话，菜品完成时间仅用于展示进度。
+ * 服务端计算有效秒数，客户端在两次同步之间插值显示。
+ * Redis 暂停标记区分自动和手动暂停，恢复或结束时结算暂停时长。
  */
 @Slf4j
 @Service
@@ -68,9 +62,9 @@ public class CookService {
     /* ------------------------------------------------------------ 查 */
 
     /**
-     * 补录候选：最近 days 天里还没记完成的菜。
+     * 补录候选：最近 days 天里还没记完成的那几顿。
      * <p>
-     * 三种人会出现：点了开始忘了点结束（会话还开着）、根本没点开始、
+     * 三种情况会出现：点了开始忘了点结束（会话还开着）、根本没点开始、
      * 昨天做的今天才想起来。已完成 / 已中止的不再给，免得重复记一遍把均值搅乱。
      */
     public List<CookCandidateVO> manualCandidates(int days) {
@@ -87,36 +81,23 @@ public class CookService {
             return List.of();
         }
         List<Long> orderIds = orders.stream().map(MealOrder::getId).toList();
-        List<MealOrderDish> dishes = orderDishMapper.selectList(Wrappers.<MealOrderDish>lambdaQuery()
-                .in(MealOrderDish::getOrderId, orderIds)
-                .eq(MealOrderDish::getIsReplaced, 0)
-                .orderByAsc(MealOrderDish::getId));
-        if (dishes.isEmpty()) {
-            return List.of();
-        }
-        List<CookSession> sessions = sessionMapper.selectList(Wrappers.<CookSession>lambdaQuery()
-                .in(CookSession::getOrderId, orderIds));
-        Map<Long, CookSession> sessionByDish = sessions.stream()
-                .collect(Collectors.toMap(CookSession::getOrderDishId, s -> s, (a, b) -> a));
-        Map<Long, MealOrder> orderById = orders.stream()
-                .collect(Collectors.toMap(MealOrder::getId, o -> o));
-        Set<Long> dishIds = dishes.stream().map(MealOrderDish::getDishId).collect(Collectors.toSet());
-        Map<Long, String> nameById = dishMapper.selectBatchIds(dishIds).stream()
-                .collect(Collectors.toMap(Dish::getId, Dish::getName));
+        Map<Long, List<MealOrderDish>> dishesByOrder = activeDishesByOrder(orderIds);
+        Map<Long, CookSession> sessionByOrder = sessionsByOrder(orderIds);
+        Map<Long, Dish> dishMap = dishMapOf(dishesByOrder.values().stream()
+                .flatMap(List::stream).toList());
 
         List<CookCandidateVO> result = new ArrayList<>();
-        for (MealOrderDish d : dishes) {
-            CookSession s = sessionByDish.get(d.getId());
+        for (MealOrder o : orders) {
+            CookSession s = sessionByOrder.get(o.getId());
             if (s != null && (s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED)) {
                 continue;
             }
-            MealOrder o = orderById.get(d.getOrderId());
-            if (o == null) {
+            List<MealOrderDish> dishes = dishesByOrder.getOrDefault(o.getId(), List.of());
+            if (dishes.isEmpty()) {
                 continue;
             }
             result.add(new CookCandidateVO(
-                    o.getId(), d.getId(), d.getDishId(),
-                    nameById.getOrDefault(d.getDishId(), "这道菜没了"),
+                    o.getId(), titleOf(dishes, dishMap), dishes.size(),
                     o.getOrderDate(), o.getMealType(), mealText(o.getMealType()), o.getRound(),
                     o.getServings(), o.getStatus(), orderText(o.getStatus()),
                     s == null ? null : s.getId(),
@@ -127,7 +108,7 @@ public class CookService {
     }
 
     /**
-     * 补录落在哪天：单子是今天的就按现在，往前翻的按那天的饭点。
+     * 补录落在哪天：当天的单就按现在，往前翻的按那天的饭点。
      * 否则「补昨天的晚饭」会掉进今天的记录里，日历上今天就凭空多一次打卡。
      */
     private LocalDateTime anchorEnd(MealOrder order) {
@@ -157,7 +138,7 @@ public class CookService {
     static String orderText(Integer status) {
         return switch (status == null ? -1 : status) {
             case MealOrder.STATUS_PENDING -> "还没接单";
-            case MealOrder.STATUS_ACCEPTED -> "接了还没开火";
+            case MealOrder.STATUS_ACCEPTED -> "接了还没开始";
             case MealOrder.STATUS_COOKING -> "正在做";
             case MealOrder.STATUS_DONE -> "已完成";
             case MealOrder.STATUS_PART_REPLACED -> "换过菜";
@@ -165,56 +146,61 @@ public class CookService {
         };
     }
 
-    /** 做饭页入口：今天和昨天接了的单，还没完成的会话 */
+    /** 做饭页入口：与首页已接单、制作中的日期范围保持一致 */
     public List<CookSessionVO> todo() {
         Long familyId = familyContext.familyId();
         List<MealOrder> orders = orderMapper.selectList(Wrappers.<MealOrder>lambdaQuery()
                 .eq(MealOrder::getFamilyId, familyId)
                 .in(MealOrder::getStatus, MealOrder.STATUS_ACCEPTED, MealOrder.STATUS_COOKING)
-                .ge(MealOrder::getOrderDate, LocalDate.now().minusDays(1))
-                .orderByAsc(MealOrder::getOrderDate));
-        if (orders.isEmpty()) {
-            return List.of();
-        }
-        List<Long> orderIds = orders.stream().map(MealOrder::getId).toList();
-        List<CookSession> sessions = sessionMapper.selectList(Wrappers.<CookSession>lambdaQuery()
-                .in(CookSession::getOrderId, orderIds)
-                .in(CookSession::getStatus, CookSession.ST_WAITING, CookSession.ST_PREP,
-                        CookSession.ST_COOK, CookSession.ST_FINISHING)
-                .orderByDesc(CookSession::getStatus)
-                .orderByAsc(CookSession::getId));
-        return toVOs(sessions);
+                .ge(MealOrder::getOrderDate, LocalDate.now().minusDays(14))
+                .orderByAsc(MealOrder::getOrderDate)
+                .orderByAsc(MealOrder::getMealType)
+                .orderByAsc(MealOrder::getRound));
+        return buildVOs(orders);
     }
 
     public CookSessionVO detail(Long sessionId) {
         CookSession s = require(sessionId);
-        return toVO(s);
+        return buildVOs(List.of(requireOrder(s.getOrderId()))).get(0);
+    }
+
+    /** 厨房页按订单进：还没开始的话会话是 null，这里返回一个「待开始」的壳 */
+    public CookSessionVO detailByOrder(Long orderId) {
+        MealOrder order = requireOrder(orderId);
+        List<CookSessionVO> list = buildVOs(List.of(order));
+        if (list.isEmpty()) {
+            throw new BizException(ResultCode.NOT_FOUND, "这一餐不见了");
+        }
+        return list.get(0);
     }
 
     /* ------------------------------------------------------------ 状态流转 */
 
     /**
-     * 开始备菜。幂等：重复点不会把计时清零。
+     * 开始做饭。整个计时从这里起，接单本身不开表。
+     * 幂等：重复点不会把计时清零。
      */
     @Transactional(rollbackFor = Exception.class)
-    public CookSessionVO start(Long orderDishId) {
-        MealOrderDish detail = orderDishMapper.selectById(orderDishId);
-        if (detail == null) {
-            throw new BizException(ResultCode.NOT_FOUND, "这道菜不在单里");
+    public CookSessionVO start(Long orderId) {
+        if (orderId == null) {
+            throw new BizException(ResultCode.PARAM_ERROR, "缺订单 id");
         }
-        MealOrder order = requireOrder(detail.getOrderId());
-        if (order.getStatus() == MealOrder.STATUS_PENDING) {
+        MealOrder order = requireOrder(orderId);
+        if (order.getStatus() == MealOrder.STATUS_PENDING || order.getStatus() == MealOrder.STATUS_PART_REPLACED) {
             throw new BizException(ResultCode.BIZ_ERROR, "还没接单");
         }
+        if (order.getStatus() == MealOrder.STATUS_CANCELLED) {
+            throw new BizException(ResultCode.BIZ_ERROR, "这一餐已经撤了");
+        }
+        if (order.getStatus() == MealOrder.STATUS_DONE) {
+            throw new BizException(ResultCode.BIZ_ERROR, "这一餐已经做完了");
+        }
 
-        CookSession s = sessionMapper.selectOne(Wrappers.<CookSession>lambdaQuery()
-                .eq(CookSession::getOrderDishId, orderDishId).last("LIMIT 1"));
+        CookSession s = findByOrder(orderId);
         if (s == null) {
             s = new CookSession();
             s.setFamilyId(order.getFamilyId());
             s.setOrderId(order.getId());
-            s.setOrderDishId(orderDishId);
-            s.setDishId(detail.getDishId());
             s.setStatus(CookSession.ST_WAITING);
             s.setTotalSeconds(0);
             s.setPauseSeconds(0);
@@ -225,7 +211,7 @@ public class CookService {
         }
         if (s.getStatus() != CookSession.ST_WAITING) {
             // 已经开始了，直接返回当前状态，不重置 start_time
-            return toVO(s);
+            return detailByOrder(orderId);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -238,8 +224,8 @@ public class CookService {
             order.setStatus(MealOrder.STATUS_COOKING);
             orderMapper.updateById(order);
         }
-        log.info("开始备菜: sessionId={}, dishId={}", s.getId(), s.getDishId());
-        return toVO(s);
+        log.info("开始做饭: orderId={}, sessionId={}", orderId, s.getId());
+        return detailByOrder(orderId);
     }
 
     /**
@@ -252,10 +238,10 @@ public class CookService {
             throw new BizException(ResultCode.PARAM_ERROR, "阶段值不对");
         }
         if (s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED) {
-            throw new BizException(ResultCode.BIZ_ERROR, "这一单已经结束了");
+            throw new BizException(ResultCode.BIZ_ERROR, "这一顿已经结束了");
         }
         if (s.getStatus() == CookSession.ST_WAITING) {
-            throw new BizException(ResultCode.BIZ_ERROR, "先点开始备菜");
+            throw new BizException(ResultCode.BIZ_ERROR, "先点开始做饭");
         }
         if (stageType <= s.getStatus()) {
             throw new BizException(ResultCode.BIZ_ERROR, "只能往后切阶段");
@@ -270,36 +256,43 @@ public class CookService {
         s.setStatus(stageType);
         sessionMapper.updateById(s);
         openStage(s.getId(), stageType, now);
-        return toVO(s);
+        return detailByOrder(s.getOrderId());
     }
 
     /** 暂停：只往 Redis 写一个时间点，不碰数据库 */
     public CookSessionVO pause(Long sessionId) {
+        return pause(sessionId, false);
+    }
+
+    /**
+     * @param auto true 表示离开厨房页时自动暂停，恢复时保留手动暂停状态。
+     */
+    public CookSessionVO pause(Long sessionId, boolean auto) {
         CookSession s = require(sessionId);
         if (s.getStatus() == CookSession.ST_WAITING || s.getStatus() == CookSession.ST_DONE
                 || s.getStatus() == CookSession.ST_ABORTED) {
             throw new BizException(ResultCode.BIZ_ERROR, "现在没有在计时");
         }
-        if (!isPaused(sessionId)) {
-            redis.opsForValue().set(pauseKey(sessionId), String.valueOf(System.currentTimeMillis()), PAUSE_TTL);
-        }
-        return toVO(s);
+        redis.opsForValue().setIfAbsent(pauseKey(sessionId),
+                System.currentTimeMillis() + (auto ? "|auto" : "|manual"), PAUSE_TTL);
+        return detailByOrder(s.getOrderId());
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public CookSessionVO resume(Long sessionId) {
         CookSession s = require(sessionId);
         settlePause(s);
-        return toVO(s);
+        return detailByOrder(s.getOrderId());
     }
 
     /**
-     * 完成。这是唯一「落章」的地方：算总时长、更新菜品均值、刷日聚合、同步订单状态。
+     * 完成。这是唯一「落章」的地方：算总时长、给这一顿的菜记次数、刷日聚合、同步订单状态。
      */
     @Transactional(rollbackFor = Exception.class)
     public CookSessionVO finish(Long sessionId) {
         CookSession s = require(sessionId);
-        if (s.getStatus() == CookSession.ST_DONE) {
-            return toVO(s);
+        if (s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED) {
+            return detailByOrder(s.getOrderId());
         }
         if (s.getStatus() == CookSession.ST_WAITING) {
             throw new BizException(ResultCode.BIZ_ERROR, "还没开始");
@@ -318,12 +311,12 @@ public class CookService {
         sessionMapper.updateById(s);
         redis.delete(pauseKey(sessionId));
 
-        applyDishStats(s);
+        bumpDishCookCount(s);
         dailySummaryService.recalcDay(s.getFamilyId(), s.getStartTime().toLocalDate());
         syncOrderStatus(s.getOrderId());
 
-        log.info("做完: sessionId={}, dishId={}, 总耗时={}s", s.getId(), s.getDishId(), total);
-        return toVO(s);
+        log.info("做完: orderId={}, sessionId={}, 总耗时={}s", s.getOrderId(), s.getId(), total);
+        return detailByOrder(s.getOrderId());
     }
 
     /** 手动中止（做糊了、不做了） */
@@ -331,7 +324,7 @@ public class CookService {
     public CookSessionVO abort(Long sessionId) {
         CookSession s = require(sessionId);
         if (s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED) {
-            return toVO(s);
+            return detailByOrder(s.getOrderId());
         }
         settlePause(s);
         closeOpenStage(s.getId());
@@ -347,32 +340,47 @@ public class CookService {
         redis.delete(pauseKey(sessionId));
 
         syncOrderStatus(s.getOrderId());
-        return toVO(s);
+        return detailByOrder(s.getOrderId());
     }
 
     /**
-     * 手动补录。「我忘了点结束」的唯一出口。
-     * 只填总时长，阶段按 30% / 50% / 20% 估，标记 is_manual，不进菜品均值。
+     * 勾一道菜「好了」。纯进度标记，谁先炒出来点谁，不影响计时也不影响完成判定。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public CookSessionVO dishDone(Long orderId, Long orderDishId, boolean done) {
+        MealOrder order = requireOrder(orderId);
+        MealOrderDish detail = orderDishId == null ? null : orderDishMapper.selectById(orderDishId);
+        if (detail == null || !Objects.equals(detail.getOrderId(), orderId)) {
+            throw new BizException(ResultCode.NOT_FOUND, "这道菜不在这一顿里");
+        }
+        if (order.getStatus() != MealOrder.STATUS_COOKING || nz(detail.getIsReplaced()) != 0) {
+            throw new BizException(ResultCode.BIZ_ERROR, "仅可标记制作中的有效菜品");
+        }
+        // 显式 SET，撤销勾选时也需要将 NULL 写入数据库。
+        orderDishMapper.update(null, Wrappers.<MealOrderDish>lambdaUpdate()
+                .eq(MealOrderDish::getId, orderDishId)
+                .eq(MealOrderDish::getOrderId, orderId)
+                .eq(MealOrderDish::getIsReplaced, 0)
+                .set(MealOrderDish::getDoneTime, done ? LocalDateTime.now() : null));
+        return detailByOrder(order.getId());
+    }
+
+    /**
+     * 手动补录一整顿。「我忘了点结束」的唯一出口。
+     * 只填总时长，阶段按 30% / 50% / 20% 估，标记 is_manual，不进菜品次数。
      */
     @Transactional(rollbackFor = Exception.class)
     public CookSessionVO manual(CookManualDTO dto) {
-        MealOrderDish detail = orderDishMapper.selectById(dto.getOrderDishId());
-        if (detail == null) {
-            throw new BizException(ResultCode.NOT_FOUND, "这道菜不在单里");
-        }
-        MealOrder order = requireOrder(detail.getOrderId());
+        MealOrder order = requireOrder(dto.getOrderId());
 
-        CookSession s = sessionMapper.selectOne(Wrappers.<CookSession>lambdaQuery()
-                .eq(CookSession::getOrderDishId, dto.getOrderDishId()).last("LIMIT 1"));
+        CookSession s = findByOrder(order.getId());
         if (s != null && (s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED)) {
-            throw new BizException(ResultCode.BIZ_ERROR, "这一单已经有记录了");
+            throw new BizException(ResultCode.BIZ_ERROR, "这一顿已经有记录了");
         }
         if (s == null) {
             s = new CookSession();
             s.setFamilyId(order.getFamilyId());
             s.setOrderId(order.getId());
-            s.setOrderDishId(detail.getId());
-            s.setDishId(detail.getDishId());
             s.setPauseSeconds(0);
             s.setIsAbnormal(0);
             s.setCreateBy(familyContext.memberId());
@@ -385,7 +393,9 @@ public class CookService {
         s.setTotalSeconds(dto.getTotalSeconds());
         s.setStatus(CookSession.ST_DONE);
         s.setIsManual(1);
+        s.setPauseSeconds(0);
         sessionMapper.insertOrUpdate(s);
+        redis.delete(pauseKey(s.getId()));
 
         // 清掉可能残留的开放阶段，按比例重写三条
         stageMapper.delete(Wrappers.<CookStage>lambdaQuery().eq(CookStage::getSessionId, s.getId()));
@@ -398,7 +408,7 @@ public class CookService {
 
         dailySummaryService.recalcDay(s.getFamilyId(), start.toLocalDate());
         syncOrderStatus(s.getOrderId());
-        return toVO(s);
+        return detailByOrder(order.getId());
     }
 
     /**
@@ -421,15 +431,68 @@ public class CookService {
             sessionMapper.updateById(s);
             redis.delete(pauseKey(s.getId()));
             syncOrderStatus(s.getOrderId());
-            log.warn("超时自动结束: sessionId={}, 开始于 {}", s.getId(), s.getStartTime());
+            log.warn("超时自动结束: sessionId={}, orderId={}, 开始于 {}",
+                    s.getId(), s.getOrderId(), s.getStartTime());
         }
         return timedOut.size();
     }
 
     /* ------------------------------------------------------------ 内部 */
 
+    private CookSession findByOrder(Long orderId) {
+        if (orderId == null) {
+            return null;
+        }
+        return sessionMapper.selectOne(Wrappers.<CookSession>lambdaQuery()
+                .eq(CookSession::getOrderId, orderId).last("LIMIT 1"));
+    }
+
+    private Map<Long, CookSession> sessionsByOrder(List<Long> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        return sessionMapper.selectList(Wrappers.<CookSession>lambdaQuery()
+                        .in(CookSession::getOrderId, orderIds))
+                .stream()
+                .collect(Collectors.toMap(CookSession::getOrderId, s -> s, (a, b) -> a));
+    }
+
+    private Map<Long, List<MealOrderDish>> activeDishesByOrder(List<Long> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        return orderDishMapper.selectList(Wrappers.<MealOrderDish>lambdaQuery()
+                        .in(MealOrderDish::getOrderId, orderIds)
+                        .eq(MealOrderDish::getIsReplaced, 0)
+                        .orderByAsc(MealOrderDish::getSortNo)
+                        .orderByAsc(MealOrderDish::getId))
+                .stream()
+                .collect(Collectors.groupingBy(MealOrderDish::getOrderId,
+                        LinkedHashMap::new, Collectors.toList()));
+    }
+
+    private Map<Long, Dish> dishMapOf(List<MealOrderDish> dishes) {
+        Set<Long> ids = dishes.stream().map(MealOrderDish::getDishId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return dishMapper.selectByIds(ids).stream()
+                .collect(Collectors.toMap(Dish::getId, d -> d, (a, b) -> a));
+    }
+
+    /** 「番茄炒蛋」/「番茄炒蛋 等 3 道」 */
+    static String titleOf(List<MealOrderDish> dishes, Map<Long, Dish> dishMap) {
+        if (dishes.isEmpty()) {
+            return "这一顿";
+        }
+        Dish first = dishMap.get(dishes.get(0).getDishId());
+        String name = first == null ? "这道菜" : first.getName();
+        return dishes.size() > 1 ? name + " 等 " + dishes.size() + " 道" : name;
+    }
+
     private CookSession require(Long sessionId) {
-        CookSession s = sessionMapper.selectById(sessionId);
+        CookSession s = sessionId == null ? null : sessionMapper.selectById(sessionId);
         if (s == null) {
             throw new BizException(ResultCode.NOT_FOUND, "没有这次做饭记录");
         }
@@ -440,7 +503,7 @@ public class CookService {
     }
 
     private MealOrder requireOrder(Long orderId) {
-        MealOrder order = orderMapper.selectById(orderId);
+        MealOrder order = orderId == null ? null : orderMapper.selectById(orderId);
         if (order == null) {
             throw new BizException(ResultCode.NOT_FOUND, "这一单不见了");
         }
@@ -494,10 +557,8 @@ public class CookService {
         if (raw == null) {
             return;
         }
-        long startMillis;
-        try {
-            startMillis = Long.parseLong(raw);
-        } catch (NumberFormatException e) {
+        long startMillis = pauseStartOf(raw);
+        if (startMillis <= 0) {
             redis.delete(key);
             return;
         }
@@ -518,72 +579,71 @@ public class CookService {
         return Boolean.TRUE.equals(redis.hasKey(pauseKey(sessionId)));
     }
 
+    /** 这次暂停是不是自动停的；没在暂停就是 false */
+    private boolean isPausedAuto(Long sessionId) {
+        String raw = redis.opsForValue().get(pauseKey(sessionId));
+        return raw != null && raw.endsWith("|auto");
+    }
+
+    /** 值格式是「毫秒数|auto」或「毫秒数|manual」，脏值返回 0，调用方按没暂停处理 */
+    private static long pauseStartOf(String raw) {
+        if (raw == null) {
+            return 0;
+        }
+        int bar = raw.indexOf('|');
+        String num = bar < 0 ? raw : raw.substring(0, bar);
+        try {
+            return Long.parseLong(num.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     private String pauseKey(Long sessionId) {
         return PAUSE_KEY_PREFIX + sessionId;
     }
 
     /**
-     * 更新菜品的实测均值。
+     * 这一顿的每道菜各记一次「做过」。
      * <p>
-     * 注意：系统模板（family_id = 0）是共享的，这里仍会写它的均值。
-     * 只服务一个家庭时没影响，等真要支持多家庭，得改成「做模板菜时先复制一份到自己家」。
-     * 这里留个记号，别到时候想不起来为什么。
+     * 只累加 cook_count；avg_prep_seconds / avg_cook_seconds 不再更新——
+     * 顿级之后分不出「这道菜备了多久」，留着两个测不出来的数字只会误导。
+     * 系统模板（family_id = 0）是共享的，这里仍会写它的次数，单家庭使用没问题。
      */
-    private void applyDishStats(CookSession s) {
+    private void bumpDishCookCount(CookSession s) {
         if (nz(s.getIsManual()) == 1 || nz(s.getIsAbnormal()) == 1) {
             return;
         }
-        Dish dish = dishMapper.selectById(s.getDishId());
-        if (dish == null) {
+        List<MealOrderDish> dishes = activeDishesByOrder(List.of(s.getOrderId()))
+                .getOrDefault(s.getOrderId(), List.of());
+        if (dishes.isEmpty()) {
             return;
         }
-        List<CookStage> stages = stageMapper.selectBySession(s.getId());
-        int prep = stageSeconds(stages, CookStage.TYPE_PREP);
-        int cook = stageSeconds(stages, CookStage.TYPE_COOK);
-
-        int n = nz(dish.getCookCount());
-        dish.setAvgPrepSeconds(runningAvg(dish.getAvgPrepSeconds(), prep, n));
-        dish.setAvgCookSeconds(runningAvg(dish.getAvgCookSeconds(), cook, n));
-        dish.setCookCount(n + 1);
-        dishMapper.updateById(dish);
-    }
-
-    private Integer runningAvg(Integer oldAvg, int sample, int count) {
-        if (count <= 0 || oldAvg == null || oldAvg <= 0) {
-            return sample;
+        Map<Long, Dish> dishMap = dishMapOf(dishes);
+        for (MealOrderDish d : dishes) {
+            Dish dish = dishMap.get(d.getDishId());
+            if (dish == null) {
+                continue;
+            }
+            dish.setCookCount(nz(dish.getCookCount()) + 1);
+            dishMapper.updateById(dish);
         }
-        return (int) Math.round((oldAvg * (double) count + sample) / (count + 1));
     }
 
-    private int stageSeconds(List<CookStage> stages, int type) {
-        return stages.stream()
-                .filter(st -> st.getStageType() != null && st.getStageType() == type)
-                .mapToInt(st -> nz(st.getDurationSeconds()))
-                .sum();
-    }
-
-    /** 所有菜都收了尾，订单就置为完成 */
+    /** 这一顿收了尾，订单就置为完成；已经在计时就置为制作中 */
     private void syncOrderStatus(Long orderId) {
-        if (orderId == null) {
-            return;
-        }
-        List<CookSession> sessions = sessionMapper.selectList(Wrappers.<CookSession>lambdaQuery()
-                .eq(CookSession::getOrderId, orderId));
-        if (sessions.isEmpty()) {
+        CookSession s = findByOrder(orderId);
+        if (s == null) {
             return;
         }
         MealOrder order = orderMapper.selectById(orderId);
-        if (order == null) {
+        if (order == null || nz(order.getStatus()) == MealOrder.STATUS_CANCELLED) {
             return;
         }
-        boolean allClosed = sessions.stream().allMatch(s ->
-                s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED);
-        boolean anyStarted = sessions.stream().anyMatch(s -> nz(s.getStatus()) > CookSession.ST_WAITING);
-
         int target;
-        if (allClosed && nz(order.getStatus()) != MealOrder.STATUS_CANCELLED) {
+        if (s.getStatus() == CookSession.ST_DONE || s.getStatus() == CookSession.ST_ABORTED) {
             target = MealOrder.STATUS_DONE;
-        } else if (anyStarted) {
+        } else if (nz(s.getStatus()) > CookSession.ST_WAITING) {
             target = MealOrder.STATUS_COOKING;
         } else {
             return;
@@ -596,30 +656,31 @@ public class CookService {
 
     /* ------------------------------------------------------------ VO */
 
-    private List<CookSessionVO> toVOs(List<CookSession> sessions) {
-        if (sessions.isEmpty()) {
+    private List<CookSessionVO> buildVOs(List<MealOrder> orders) {
+        if (orders.isEmpty()) {
             return List.of();
         }
-        Set<Long> dishIds = sessions.stream().map(CookSession::getDishId)
-                .filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<Long, Dish> dishMap = dishIds.isEmpty() ? Map.of()
-                : dishMapper.selectByIds(dishIds).stream()
-                .collect(Collectors.toMap(Dish::getId, d -> d, (a, b) -> a));
+        List<Long> orderIds = orders.stream().map(MealOrder::getId).toList();
+        Map<Long, CookSession> sessionByOrder = sessionsByOrder(orderIds);
+        Map<Long, List<MealOrderDish>> dishesByOrder = activeDishesByOrder(orderIds);
+        List<MealOrderDish> allDishes = dishesByOrder.values().stream()
+                .flatMap(List::stream).toList();
+        Map<Long, Dish> dishMap = dishMapOf(allDishes);
 
-        List<CookSessionVO> result = new ArrayList<>();
-        for (CookSession s : sessions) {
-            result.add(buildVO(s, dishMap.get(s.getDishId()), stageMapper.selectBySession(s.getId())));
+        List<CookSessionVO> result = new ArrayList<>(orders.size());
+        for (MealOrder o : orders) {
+            List<MealOrderDish> dishes = dishesByOrder.getOrDefault(o.getId(), List.of());
+            CookSession s = sessionByOrder.get(o.getId());
+            List<CookStage> stages = s == null ? List.of() : stageMapper.selectBySession(s.getId());
+            result.add(buildVO(o, s, dishes, dishMap, stages));
         }
         return result;
     }
 
-    private CookSessionVO toVO(CookSession s) {
-        return buildVO(s, dishMapper.selectById(s.getDishId()), stageMapper.selectBySession(s.getId()));
-    }
-
-    private CookSessionVO buildVO(CookSession s, Dish dish, List<CookStage> stages) {
-        boolean paused = isPaused(s.getId());
-        int elapsed = elapsedOf(s, paused);
+    private CookSessionVO buildVO(MealOrder order, CookSession s, List<MealOrderDish> dishes,
+                                  Map<Long, Dish> dishMap, List<CookStage> stages) {
+        boolean paused = s != null && isPaused(s.getId());
+        int elapsed = s == null ? 0 : elapsedOf(s, paused);
         CookStage open = stages.stream().filter(st -> st.getEndTime() == null).findFirst().orElse(null);
         Integer currentStageElapsed = open == null ? null : openStageElapsed(open, paused);
 
@@ -632,17 +693,41 @@ public class CookService {
                                 : st.getDurationSeconds()))
                 .toList();
 
+        List<CookSessionVO.Dish> dishVOs = dishes.stream().map(d -> {
+            Dish dish = dishMap.get(d.getDishId());
+            return new CookSessionVO.Dish(
+                    d.getId(), d.getDishId(),
+                    dish == null ? "这道菜" : dish.getName(),
+                    dish == null ? null : dish.getCoverUrl(),
+                    dish == null ? null : dish.getEstimateMinutes(),
+                    d.getDoneTime() != null, d.getDoneTime());
+        }).toList();
+
+        Dish first = dishes.isEmpty() ? null : dishMap.get(dishes.get(0).getDishId());
+        int estimate = dishVOs.stream()
+                .mapToInt(d -> d.estimateMinutes() == null ? 0 : d.estimateMinutes()).sum();
+        int status = s == null ? CookSession.ST_WAITING : nz(s.getStatus());
+
         return new CookSessionVO(
-                s.getId(), s.getOrderId(), s.getOrderDishId(), s.getDishId(),
-                dish == null ? "这道菜" : dish.getName(),
-                dish == null ? null : dish.getCoverUrl(),
-                s.getStatus(), sessionStatusText(s.getStatus()),
-                s.getStartTime(), elapsed, s.getTotalSeconds(), s.getPauseSeconds(), paused,
+                s == null ? null : s.getId(),
+                order.getId(), order.getOrderDate(), order.getMealType(),
+                mealText(order.getMealType()), order.getRound(),
+                titleOf(dishes, dishMap),
+                first == null ? null : first.getCoverUrl(),
+                status, s == null ? "待开始" : sessionStatusText(s.getStatus()),
+                s == null ? null : s.getStartTime(),
+                elapsed,
+                s == null ? 0 : nz(s.getTotalSeconds()),
+                s == null ? 0 : nz(s.getPauseSeconds()),
+                paused,
+                paused && isPausedAuto(s.getId()),
                 open == null ? null : open.getStageType(),
                 open == null ? null : stageText(open.getStageType()),
                 currentStageElapsed,
-                dish == null ? null : dish.getEstimateMinutes(),
-                s.getIsAbnormal(), s.getIsManual(),
+                estimate,
+                s == null ? 0 : nz(s.getIsAbnormal()),
+                s == null ? 0 : nz(s.getIsManual()),
+                dishVOs,
                 stageVOs);
     }
 
@@ -655,13 +740,9 @@ public class CookService {
         }
         long secs = Duration.between(s.getStartTime(), LocalDateTime.now()).getSeconds() - nz(s.getPauseSeconds());
         if (paused) {
-            String raw = redis.opsForValue().get(pauseKey(s.getId()));
-            if (raw != null) {
-                try {
-                    secs -= Math.max(0, (System.currentTimeMillis() - Long.parseLong(raw)) / 1000);
-                } catch (NumberFormatException ignored) {
-                    // 脏值忽略，宁可少扣也不要把耗时算成负数
-                }
+            long start = pauseStartOf(redis.opsForValue().get(pauseKey(s.getId())));
+            if (start > 0) {
+                secs -= Math.max(0, (System.currentTimeMillis() - start) / 1000);
             }
         }
         return (int) Math.max(0, secs);
@@ -674,13 +755,9 @@ public class CookService {
         long secs = Duration.between(stage.getStartTime(), LocalDateTime.now()).getSeconds()
                 - nz(stage.getPauseSeconds());
         if (paused) {
-            String raw = redis.opsForValue().get(pauseKey(stage.getSessionId()));
-            if (raw != null) {
-                try {
-                    secs -= Math.max(0, (System.currentTimeMillis() - Long.parseLong(raw)) / 1000);
-                } catch (NumberFormatException ignored) {
-                    // 同上
-                }
+            long start = pauseStartOf(redis.opsForValue().get(pauseKey(stage.getSessionId())));
+            if (start > 0) {
+                secs -= Math.max(0, (System.currentTimeMillis() - start) / 1000);
             }
         }
         return (int) Math.max(0, secs);

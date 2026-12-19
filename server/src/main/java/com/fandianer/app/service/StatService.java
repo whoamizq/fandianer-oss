@@ -37,9 +37,9 @@ import java.util.stream.Collectors;
  * <p>
  * 口径约定（改之前先想清楚，这几个数会互相印证）：
  * <ul>
- *   <li>「顿」按订单算，一餐多菜只算一顿；「道」按会话算。</li>
+ *   <li>「顿」按会话算，一条会话就是一顿；「道」按 meal_order_dish 算。</li>
  *   <li>只统计 status=4（完成）且 is_abnormal=0 的会话，中止和异常收尾都不算。</li>
- *   <li>手动补录的会话进当日明细和总数，但不进菜品均值、也不当周报「第一次」基准。</li>
+ *   <li>手动补录的会话进当日明细和总数，但不当周报基准。</li>
  *   <li>总和优先读 daily_summary，缺了才现场补算，请求里不做大范围实时 SUM。</li>
  * </ul>
  */
@@ -79,23 +79,24 @@ public class StatService {
         Spend spend = spendOf(familyId, d, d);
 
         if (sessions.isEmpty()) {
-            return new StatDailyVO(d, false, 0, 0, 0, 0, 0, veggieText(0), 0,
+            return new StatDailyVO(d, false, 0, 0, 0, 0, 0, 0, veggieText(0), 0,
                     summary == null ? 0 : nz(summary.getStreakDays()), spend.amount(), List.of());
         }
 
+        List<StatDailyVO.Session> items = buildSessions(sessions);
+        int mealCount = items.size();
+        int dishCount = items.stream().mapToInt(StatDailyVO.Session::dishCount).sum();
         int totalSeconds = summary == null
                 ? sessions.stream().mapToInt(s -> nz(s.getTotalSeconds())).sum()
                 : nz(summary.getTotalSeconds());
-        int dishCount = summary == null ? sessions.size() : nz(summary.getDishCount());
-
-        List<StatDailyVO.Session> items = buildSessions(sessions);
 
         return new StatDailyVO(
                 d, true,
                 totalSeconds,
                 toMinutes(totalSeconds),
                 dishCount,
-                dishCount == 0 ? 0 : totalSeconds / dishCount,
+                mealCount,
+                mealCount == 0 ? 0 : totalSeconds / mealCount,
                 summary == null ? 0 : nz(summary.getVeggieLevel()),
                 veggieText(summary == null ? 0 : nz(summary.getVeggieLevel())),
                 summary == null ? 0 : nz(summary.getFriedCount()),
@@ -104,20 +105,29 @@ public class StatService {
                 items);
     }
 
-    /** 明细：菜名、评分、三段耗时，全是一次批量查回来的 */
+    /** 明细：一顿一条，菜清单、评分、三段耗时，全是一次批量查回来的 */
     private List<StatDailyVO.Session> buildSessions(List<CookSession> sessions) {
-        Set<Long> dishIds = sessions.stream().map(CookSession::getDishId)
+        List<Long> orderIds = sessions.stream().map(CookSession::getOrderId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, MealOrder> orderMap = orderIds.isEmpty() ? Map.of()
+                : orderMapper.selectByIds(orderIds).stream()
+                .collect(Collectors.toMap(MealOrder::getId, o -> o, (a, b) -> a));
+
+        List<MealOrderDish> allDishes = orderIds.isEmpty() ? List.of()
+                : orderDishMapper.selectList(Wrappers.<MealOrderDish>lambdaQuery()
+                .in(MealOrderDish::getOrderId, orderIds)
+                .eq(MealOrderDish::getIsReplaced, 0)
+                .orderByAsc(MealOrderDish::getSortNo)
+                .orderByAsc(MealOrderDish::getId));
+        Map<Long, List<MealOrderDish>> dishesByOrder = allDishes.stream()
+                .collect(Collectors.groupingBy(MealOrderDish::getOrderId,
+                        LinkedHashMap::new, Collectors.toList()));
+
+        Set<Long> dishIds = allDishes.stream().map(MealOrderDish::getDishId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, Dish> dishMap = dishIds.isEmpty() ? Map.of()
                 : dishMapper.selectByIds(dishIds).stream()
                 .collect(Collectors.toMap(Dish::getId, x -> x, (a, b) -> a));
-
-        List<Long> orderDishIds = sessions.stream().map(CookSession::getOrderDishId)
-                .filter(Objects::nonNull).toList();
-        Map<Long, Integer> ratingMap = orderDishIds.isEmpty() ? Map.of()
-                : orderDishMapper.selectByIds(orderDishIds).stream()
-                .filter(x -> x.getRating() != null)
-                .collect(Collectors.toMap(MealOrderDish::getId, MealOrderDish::getRating, (a, b) -> a));
 
         List<Long> sessionIds = sessions.stream().map(CookSession::getId).toList();
         Map<Long, List<CookStage>> stageMap = sessionIds.isEmpty() ? Map.of()
@@ -126,8 +136,19 @@ public class StatService {
 
         List<StatDailyVO.Session> out = new ArrayList<>(sessions.size());
         for (CookSession s : sessions) {
-            Dish dish = s.getDishId() == null ? null : dishMap.get(s.getDishId());
             int total = nz(s.getTotalSeconds());
+            List<MealOrderDish> dishes = dishesByOrder.getOrDefault(s.getOrderId(), List.of());
+            MealOrder order = s.getOrderId() == null ? null : orderMap.get(s.getOrderId());
+
+            List<StatDailyVO.Dish> dishVOs = dishes.stream().map(od -> {
+                Dish dish = dishMap.get(od.getDishId());
+                return new StatDailyVO.Dish(
+                        od.getDishId(),
+                        dish == null ? "未知菜品" : dish.getName(),
+                        dish == null ? null : dish.getCoverUrl(),
+                        od.getRating(),
+                        od.getDoneTime());
+            }).toList();
 
             List<StatDailyVO.Stage> stages = stageMap
                     .getOrDefault(s.getId(), List.of()).stream()
@@ -139,18 +160,32 @@ public class StatService {
                                     ? 0 : Math.round(st.getDurationSeconds() * 100f / total)))
                     .toList();
 
+            int rated = 0;
+            int ratingSum = 0;
+            for (MealOrderDish od : dishes) {
+                if (od.getRating() != null && od.getRating() > 0) {
+                    ratingSum += od.getRating();
+                    rated++;
+                }
+            }
+            Integer avgRating = rated == 0 ? null : Math.round(ratingSum / (float) rated);
+            Dish first = dishes.isEmpty() ? null : dishMap.get(dishes.get(0).getDishId());
+
             out.add(new StatDailyVO.Session(
                     s.getId(),
-                    s.getDishId(),
-                    dish == null ? "未知菜品" : dish.getName(),
-                    dish == null ? null : dish.getCoverUrl(),
+                    s.getOrderId(),
+                    CookService.mealText(order == null ? null : order.getMealType()),
+                    CookService.titleOf(dishes, dishMap),
+                    first == null ? null : first.getCoverUrl(),
+                    dishes.size(),
                     total,
                     toMinutes(total),
                     nz(s.getPauseSeconds()),
-                    s.getOrderDishId() == null ? null : ratingMap.get(s.getOrderDishId()),
+                    avgRating,
                     s.getEndTime(),
                     s.getIsManual() != null && s.getIsManual() == 1,
-                    stages));
+                    stages,
+                    dishVOs));
         }
         out.sort(Comparator.comparing(StatDailyVO.Session::endTime,
                 Comparator.nullsLast(Comparator.<java.time.LocalDateTime>naturalOrder())));
@@ -175,19 +210,26 @@ public class StatService {
             return new StatWeeklyVO(ws, we, 0, 0, 0, 0,
                     spend.amount(), spend.meals(), avgCost(spend),
                     0, veggieText(0), 0, 0,
-                    null, null,
+                    null,
                     List.of("本周还没开火，去点一道菜吧。"),
                     buildDays(ws, sessions));
         }
 
-        // 顿：一餐多菜只算一顿；orderId 缺失时退回按会话数算
-        long orders = sessions.stream().map(CookSession::getOrderId)
-                .filter(Objects::nonNull).distinct().count();
-        int cookCount = orders == 0 ? sessions.size() : (int) orders;
-        int dishCount = sessions.size();
+        // 一顿一条会话，所以顿数就是会话数
+        int cookCount = sessions.size();
         int totalSeconds = sessions.stream().mapToInt(s -> nz(s.getTotalSeconds())).sum();
+        var timed = sessions.stream().filter(s -> !Integer.valueOf(1).equals(s.getIsManual())).toList();
+        int timedSeconds = timed.stream().mapToInt(s -> nz(s.getTotalSeconds())).sum();
 
-        Set<Long> dishIds = sessions.stream().map(CookSession::getDishId)
+        List<Long> orderIds = sessions.stream().map(CookSession::getOrderId)
+                .filter(Objects::nonNull).distinct().toList();
+        List<MealOrderDish> dishes = orderIds.isEmpty() ? List.of()
+                : orderDishMapper.selectList(Wrappers.<MealOrderDish>lambdaQuery()
+                .in(MealOrderDish::getOrderId, orderIds)
+                .eq(MealOrderDish::getIsReplaced, 0));
+        int dishCount = dishes.size();
+
+        Set<Long> dishIds = dishes.stream().map(MealOrderDish::getDishId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, Dish> dishMap = dishIds.isEmpty() ? Map.of()
                 : dishMapper.selectByIds(dishIds).stream()
@@ -197,8 +239,8 @@ public class StatService {
         int veggieN = 0;
         int fried = 0;
         Map<Long, Integer> dishTimes = new LinkedHashMap<>();
-        for (CookSession s : sessions) {
-            Dish d = s.getDishId() == null ? null : dishMap.get(s.getDishId());
+        for (MealOrderDish od : dishes) {
+            Dish d = dishMap.get(od.getDishId());
             if (d == null) {
                 continue;
             }
@@ -209,10 +251,10 @@ public class StatService {
             if (d.getCookingMethod() != null && d.getCookingMethod() == METHOD_FRIED) {
                 fried++;
             }
-            dishTimes.merge(s.getDishId(), 1, Integer::sum);
+            dishTimes.merge(od.getDishId(), 1, Integer::sum);
         }
         int veggieLevel = veggieN == 0 ? 0 : (int) Math.round((double) veggieSum / veggieN);
-        int avgMinutes = cookCount == 0 ? 0 : Math.round(totalSeconds / 60f / cookCount);
+        int avgMinutes = timed.isEmpty() ? 0 : Math.round(timedSeconds / 60f / timed.size());
 
         StatWeeklyVO.TopDish top = dishTimes.entrySet().stream()
                 .max(Comparator.comparingInt(Map.Entry<Long, Integer>::getValue))
@@ -223,38 +265,19 @@ public class StatService {
                 })
                 .orElse(null);
 
-        Integer improve = top == null ? null : improveOf(familyId, top.dishId(), we);
-
         List<String> sentences = new ArrayList<>(3);
-        sentences.add(String.format("本周做了 %d 顿饭，平均 %s。", cookCount, humanMinutes(avgSecondsOf(totalSeconds, cookCount))));
+        sentences.add(timed.isEmpty() ? String.format("本周补录了 %d 顿饭。", cookCount)
+                : String.format("本周做了 %d 顿饭，实测平均 %s。", cookCount,
+                        humanMinutes(avgSecondsOf(timedSeconds, timed.size()))));
         sentences.add(String.format("蔬菜占比 %s，油炸 %d 次。", veggieText(veggieLevel), fried));
         if (top != null) {
-            sentences.add(improve != null && improve > 0
-                    ? String.format("最常做的是%s，你已经比第一次快了 %s。", top.name(), humanMinutes(improve * 60))
-                    : String.format("最常做的是%s，本周做了 %d 次。", top.name(), top.count()));
+            sentences.add(String.format("最常做的是%s，本周做了 %d 次。", top.name(), top.count()));
         }
 
         return new StatWeeklyVO(ws, we, cookCount, dishCount, toMinutes(totalSeconds), avgMinutes,
                 spend.amount(), spend.meals(), avgCost(spend),
                 veggieLevel, veggieText(veggieLevel), fried, maxStreak(familyId, ws, we),
-                top, improve, sentences, buildDays(ws, sessions));
-    }
-
-    /**
-     * 第一次 vs 本周内最近一次的差距，单位分钟。
-     * <p>
-     * 「最近一次」限定在本周结束之前，不能用全库最后一次：翻看上周的周报时，
-     * 如果这道菜本周还做过一次，拿那一次当基准会得到「上周就快了 15 分钟」这种穿越文案。
-     * 只有一次记录时给 null，别硬编「快了 0 分钟」。
-     */
-    private Integer improveOf(Long familyId, Long dishId, LocalDate weekEnd) {
-        CookSession first = sessionMapper.selectFirstDoneByDish(familyId, dishId);
-        CookSession last = sessionMapper.selectLastDoneByDishBefore(familyId, dishId,
-                weekEnd.plusDays(1).atStartOfDay());
-        if (first == null || last == null || Objects.equals(first.getId(), last.getId())) {
-            return null;
-        }
-        return Math.round((nz(first.getTotalSeconds()) - nz(last.getTotalSeconds())) / 60f);
+                top, sentences, buildDays(ws, sessions));
     }
 
     private int maxStreak(Long familyId, LocalDate ws, LocalDate we) {

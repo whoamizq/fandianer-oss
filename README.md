@@ -16,13 +16,15 @@ npm ci
 npm run dev:h5
 ```
 
-打开终端显示的地址，点击「进入演示」。可浏览推荐菜品、搜索菜谱、查看采购清单和周报。示例数据仅用于展示，部分写操作模拟成功，刷新后不会持久化。
+打开终端显示的地址，点击「进入演示」。可切换推荐批次、查看采购清单和周报。首页先记录餐费，再接单并开始做饭，完成后可体验猜餐费。示例数据仅用于展示，部分写操作模拟成功，刷新后不会持久化。
 
 要在微信开发者工具中体验，改用 `npm run dev:mp-weixin`，导入 `miniapp/dist/dev/mp-weixin/`，使用测试号或游客模式。
 
 ## 接入真实后端
 
 准备 JDK 17、Maven 3.6.3+ 和 Docker Compose v2。下列两个终端均从项目根目录开始。
+
+已有数据库升级前请先阅读[从 09 升级](docs/development.md#从-09-升级)。整餐计时会合并历史会话，执行迁移前请备份。
 
 **终端一** 启动 MySQL 8、Redis 7 和 API。MySQL 首次使用空数据卷时自动按文件名执行 [SQL 脚本](sql/)，加载 60 道模板菜谱。
 
@@ -53,7 +55,7 @@ npm run dev:mp-weixin
 | 菜谱与推荐 | 模板导入去重、同名确认、归档恢复与个性化推荐 | [DishService](server/src/main/java/com/fandianer/app/service/DishService.java) · [RandomService](server/src/main/java/com/fandianer/app/service/RandomService.java) |
 | 食材库 | 随手记选填食材、名称搜索、新建公用或家庭食材 | [IngredientService](server/src/main/java/com/fandianer/app/service/IngredientService.java) · [食材选择器](miniapp/src/pages/dish/edit.vue) |
 | 点单与采购 | 事务、订单轮次、按份数汇总需求、版本号条件更新 | [OrderService](server/src/main/java/com/fandianer/app/service/OrderService.java) · [ShoppingService](server/src/main/java/com/fandianer/app/service/ShoppingService.java) |
-| 烹饪与统计 | 分阶段计时、暂停、补录、按日聚合和定时补偿 | [CookService](server/src/main/java/com/fandianer/app/service/CookService.java) · [CookMaintenanceJob](server/src/main/java/com/fandianer/job/CookMaintenanceJob.java) |
+| 烹饪与统计 | 整餐计时、逐菜勾选与评分、自动暂停、补录和统计 | [CookService](server/src/main/java/com/fandianer/app/service/CookService.java) · [CookMaintenanceJob](server/src/main/java/com/fandianer/job/CookMaintenanceJob.java) |
 | 小程序工程 | Vue 3、Pinia、请求封装、接口与示例数据切换 | [请求层](miniapp/src/utils/request.js) · [API 层](miniapp/src/api/index.js) · [用户状态](miniapp/src/stores/user.js) |
 
 ## 当前边界

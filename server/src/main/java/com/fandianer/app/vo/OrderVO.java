@@ -7,6 +7,9 @@ import java.util.List;
 
 /**
  * 一餐点单。dishes 只含未被换掉的明细。
+ * <p>
+ * 计时是顿级的：sessionId / sessionStatus 这一顿所有菜共用一个，
+ * actualSeconds 也是「整顿用了多久」，不是单道菜。
  */
 public record OrderVO(
         Long id,
@@ -28,7 +31,7 @@ public record OrderVO(
         String orderByName,
         /** 这一餐所有菜预估耗时之和 */
         Integer estimateMinutes,
-        /** 这一餐所有菜实测耗时之和，没做过就是 0 */
+        /** 这一餐实测用了多久，没做过就是 0 */
         Integer actualSeconds,
         LocalDateTime createTime,
         List<Dish> dishes) {
@@ -44,9 +47,10 @@ public record OrderVO(
             Integer isReplaced,
             Integer rating,
             String ratingNote,
+            /** 这一顿的计时会话，所有菜共用；没点开始就是 null */
             Long sessionId,
             Integer sessionStatus,
-            /** 这道菜的实测耗时，没做完是 0 */
-            Integer sessionSeconds) {
+            /** 这道菜炒好的时刻，没勾就是 null */
+            LocalDateTime doneTime) {
     }
 }

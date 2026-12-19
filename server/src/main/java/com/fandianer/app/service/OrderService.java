@@ -30,6 +30,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -80,20 +81,27 @@ public class OrderService {
         return toVOs(orders);
     }
 
-    /**
-     * 待做：还没做完的单。首页「今天」和做饭页入口都用它。
-     * 昨天的残单也带出来，不然忘了就永远看不到。
-     */
+    /** 已接单和制作中保留至下单后第 14 天，待接单和换菜仅回看一天。 */
     public List<OrderVO> pending() {
         Long familyId = familyContext.familyId();
+        LocalDate today = LocalDate.now();
         List<MealOrder> orders = mealOrderMapper.selectList(Wrappers.<MealOrder>lambdaQuery()
                 .eq(MealOrder::getFamilyId, familyId)
-                .in(MealOrder::getStatus, MealOrder.STATUS_PENDING,
-                        MealOrder.STATUS_ACCEPTED, MealOrder.STATUS_PART_REPLACED)
-                .ge(MealOrder::getOrderDate, LocalDate.now().minusDays(1))
-                .orderByAsc(MealOrder::getOrderDate)
-                .orderByAsc(MealOrder::getMealType)
-                .orderByAsc(MealOrder::getRound));
+                .and(q -> q.in(MealOrder::getStatus, MealOrder.STATUS_ACCEPTED, MealOrder.STATUS_COOKING)
+                        .ge(MealOrder::getOrderDate, today.minusDays(14))
+                        .or(b -> b.in(MealOrder::getStatus, MealOrder.STATUS_PENDING, MealOrder.STATUS_PART_REPLACED)
+                                .ge(MealOrder::getOrderDate, today.minusDays(1)))));
+        orders.sort(Comparator
+                // 正在做（2）最前，其次已接单（1）、换过菜（5）、待接单（0）
+                .comparingInt((MealOrder o) -> switch (o.getStatus() == null ? -1 : o.getStatus()) {
+                    case MealOrder.STATUS_COOKING -> 0;
+                    case MealOrder.STATUS_ACCEPTED -> 1;
+                    case MealOrder.STATUS_PART_REPLACED -> 2;
+                    default -> 3;
+                })
+                .thenComparing(MealOrder::getOrderDate)
+                .thenComparing(o -> o.getMealType() == null ? 0 : o.getMealType())
+                .thenComparing(o -> o.getRound() == null ? 1 : o.getRound()));
         return toVOs(orders);
     }
 
@@ -212,10 +220,8 @@ public class OrderService {
 
         boolean alreadyCooking = order.getStatus() == MealOrder.STATUS_ACCEPTED
                 || order.getStatus() == MealOrder.STATUS_COOKING;
-        if (alreadyCooking) {
-            // 已经开始做了还加菜：别把状态打回待接单，直接给它开一个待开始的会话
-            ensureSession(order, added, familyContext.memberId());
-        } else {
+        if (!alreadyCooking) {
+            // 已经在做的时候加菜不用动状态：这顿的时间线已经在跑，新菜跟着一起炒
             order.setStatus(MealOrder.STATUS_PENDING);
             order.setSource(source);
         }
@@ -226,7 +232,7 @@ public class OrderService {
         return orderId;
     }
 
-    /** 接单：同时给每道菜建一个待开始的做饭会话 */
+    /** 接单：只改状态。计时从进厨房页点「开始做饭」那一刻才起，接单不开表 */
     @Transactional(rollbackFor = Exception.class)
     public void accept(Long orderId) {
         MealOrder order = require(orderId);
@@ -238,14 +244,15 @@ public class OrderService {
         if (details.isEmpty()) {
             throw new BizException(ResultCode.BIZ_ERROR, "这一餐没有菜");
         }
-        Long me = familyContext.memberId();
-        for (MealOrderDish d : details) {
-            ensureSession(order, d, me);
-        }
+
+        // 换过菜退回的单可能留着上次的「待开始」空壳，接单时清掉，免得带着旧时间进门
+        cookSessionMapper.delete(Wrappers.<CookSession>lambdaQuery()
+                .eq(CookSession::getOrderId, orderId)
+                .eq(CookSession::getStatus, CookSession.ST_WAITING));
 
         order.setStatus(MealOrder.STATUS_ACCEPTED);
         mealOrderMapper.updateById(order);
-        log.info("接单: orderId={}, 会话数={}", orderId, details.size());
+        log.info("接单: orderId={}, 菜数={}", orderId, details.size());
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -288,12 +295,9 @@ public class OrderService {
         }
 
         CookSession session = cookSessionMapper.selectOne(Wrappers.<CookSession>lambdaQuery()
-                .eq(CookSession::getOrderDishId, old.getId()).last("LIMIT 1"));
+                .eq(CookSession::getOrderId, order.getId()).last("LIMIT 1"));
         if (session != null && session.getStatus() > CookSession.ST_WAITING) {
-            throw new BizException(ResultCode.BIZ_ERROR, "这道菜已经开始做了，换不了");
-        }
-        if (session != null) {
-            cookSessionMapper.deleteById(session.getId());
+            throw new BizException(ResultCode.BIZ_ERROR, "这一顿已经开始做了，换不了");
         }
 
         old.setIsReplaced(1);
@@ -471,32 +475,17 @@ public class OrderService {
         }
     }
 
-    private void ensureSession(MealOrder order, MealOrderDish detail, Long memberId) {
-        Long exists = cookSessionMapper.selectCount(Wrappers.<CookSession>lambdaQuery()
-                .eq(CookSession::getOrderDishId, detail.getId()));
-        if (exists != null && exists > 0) {
-            return;
-        }
-        CookSession s = new CookSession();
-        s.setFamilyId(order.getFamilyId());
-        s.setOrderId(order.getId());
-        s.setOrderDishId(detail.getId());
-        s.setDishId(detail.getDishId());
-        s.setStatus(CookSession.ST_WAITING);
-        s.setTotalSeconds(0);
-        s.setPauseSeconds(0);
-        s.setIsAbnormal(0);
-        s.setIsManual(0);
-        s.setCreateBy(memberId);
-        cookSessionMapper.insert(s);
-    }
-
     private List<OrderVO> toVOs(List<MealOrder> orders) {
         if (orders.isEmpty()) {
             return List.of();
         }
         List<Long> orderIds = orders.stream().map(MealOrder::getId).toList();
         List<Map<String, Object>> rows = mealOrderDishMapper.selectDetailByOrderIds(orderIds);
+        // 计时是顿级的，一单一条会话；这里先按订单取好，明细行上的 sessionId 只是展示用
+        Map<Long, CookSession> sessionByOrder = cookSessionMapper.selectList(
+                        Wrappers.<CookSession>lambdaQuery().in(CookSession::getOrderId, orderIds))
+                .stream()
+                .collect(Collectors.toMap(CookSession::getOrderId, s -> s, (a, b) -> a));
 
         Map<Long, List<OrderVO.Dish>> grouped = new LinkedHashMap<>();
         for (Map<String, Object> row : rows) {
@@ -514,7 +503,7 @@ public class OrderService {
                     toStr(row.get("ratingNote")),
                     toLong(row.get("sessionId")),
                     toInt(row.get("sessionStatus")),
-                    toInt(row.get("sessionSeconds"))
+                    toDateTime(row.get("doneTime"))
             ));
         }
 
@@ -532,7 +521,8 @@ public class OrderService {
             List<OrderVO.Dish> active = all.stream()
                     .filter(d -> d.isReplaced() == null || d.isReplaced() == 0).toList();
             int estimate = active.stream().mapToInt(d -> d.estimateMinutes() == null ? 0 : d.estimateMinutes()).sum();
-            int actual = active.stream().mapToInt(d -> d.sessionSeconds() == null ? 0 : d.sessionSeconds()).sum();
+            CookSession sess = sessionByOrder.get(o.getId());
+            int actual = sess == null || sess.getTotalSeconds() == null ? 0 : sess.getTotalSeconds();
             FamilyMember by = o.getOrderBy() == null ? null : members.get(o.getOrderBy());
             return new OrderVO(
                     o.getId(), o.getOrderDate(), o.getMealType(), mealTypeText(o.getMealType()),
@@ -598,5 +588,30 @@ public class OrderService {
 
     private String toStr(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    /**
+     * MySQL 的 datetime 经过 MyBatis 出来可能是 LocalDateTime，也可能被当成 Timestamp/String。
+     * 统一转换为 LocalDateTime。
+     */
+    private LocalDateTime toDateTime(Object v) {
+        if (v == null) {
+            return null;
+        }
+        if (v instanceof LocalDateTime t) {
+            return t;
+        }
+        if (v instanceof java.sql.Timestamp ts) {
+            return ts.toLocalDateTime();
+        }
+        String str = String.valueOf(v).trim();
+        if (str.isEmpty()) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(str.replace(' ', 'T'));
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 }

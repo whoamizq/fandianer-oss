@@ -47,8 +47,8 @@
           <text class="summary__cap">总共花了</text>
         </view>
         <view class="summary__right">
-          <text class="summary__muted">{{ daily.dishCount }} 道菜</text>
-          <text class="summary__muted">平均 {{ durationText(daily.avgSeconds) }}</text>
+          <text class="summary__muted">{{ daily.mealCount }} 顿 · {{ daily.dishCount }} 道菜</text>
+          <text class="summary__muted">平均一顿 {{ durationText(daily.avgSeconds) }}</text>
         </view>
       </view>
 
@@ -64,8 +64,8 @@
 
     <!-- 明细 -->
     <view v-if="daily && daily.hasCook" class="listhead">
-      <text class="listhead__title">这一天的菜</text>
-      <text class="listhead__sub">点开看时间花在哪一步</text>
+      <text class="listhead__title">这一天做的饭</text>
+      <text class="listhead__sub">一顿一条，点开看时间花在哪一步</text>
     </view>
 
     <view v-for="s in sessions" :key="s.sessionId" class="sess" @tap="openDetail(s)">
@@ -78,7 +78,7 @@
             <text class="sess__name">{{ s.dishName }}</text>
             <text v-if="s.manual" class="sess__flag">补录</text>
           </view>
-          <text class="sess__meta">{{ clockOf(s.endTime) }} 收工<text v-if="s.pauseSeconds"> · 中途停 {{ durationText(s.pauseSeconds) }}</text></text>
+          <text class="sess__meta">{{ s.mealTypeText }} · {{ clockOf(s.endTime) }} 收工<text v-if="s.pauseSeconds"> · 中途停 {{ durationText(s.pauseSeconds) }}</text></text>
         </view>
 
         <view class="sess__right">

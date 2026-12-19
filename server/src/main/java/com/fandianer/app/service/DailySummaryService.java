@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fandianer.domain.entity.CookSession;
 import com.fandianer.domain.entity.DailySummary;
 import com.fandianer.domain.entity.Dish;
+import com.fandianer.domain.entity.MealOrderDish;
 import com.fandianer.domain.mapper.CookSessionMapper;
 import com.fandianer.domain.mapper.DailySummaryMapper;
 import com.fandianer.domain.mapper.DishMapper;
+import com.fandianer.domain.mapper.MealOrderDishMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -23,7 +25,14 @@ import java.util.stream.Collectors;
  * 日聚合。
  * <p>
  * 统计接口一律读 daily_summary，不在请求里实时 SUM。
- * 写入时机：一次做饭完成、手动补录之后，以及每天凌晨的定时任务兜底。
+ * 写入时机：一顿饭做完、手动补录之后，以及每天凌晨的定时任务兜底。
+ * <p>
+ * 顿级之后两个数不能再混：
+ * <ul>
+ *   <li>meal_count：几顿 = 几条会话，平均一顿的分母；</li>
+ *   <li>dish_count：几道菜 = 这一天各顿里没被换掉的菜条数，只用来叙述。</li>
+ * </ul>
+ * 蔬菜占比、油炸次数按菜算，也从 meal_order_dish 取，不再依赖会话上的 dish_id。
  */
 @Slf4j
 @Service
@@ -35,6 +44,7 @@ public class DailySummaryService {
 
     private final DailySummaryMapper summaryMapper;
     private final CookSessionMapper sessionMapper;
+    private final MealOrderDishMapper orderDishMapper;
     private final DishMapper dishMapper;
 
     /**
@@ -47,9 +57,17 @@ public class DailySummaryService {
 
         int totalSeconds = sessions.stream()
                 .mapToInt(s -> s.getTotalSeconds() == null ? 0 : s.getTotalSeconds()).sum();
-        int dishCount = sessions.size();
+        int mealCount = sessions.size();
 
-        Set<Long> dishIds = sessions.stream().map(CookSession::getDishId)
+        List<Long> orderIds = sessions.stream().map(CookSession::getOrderId)
+                .filter(Objects::nonNull).distinct().toList();
+        List<MealOrderDish> dishes = orderIds.isEmpty() ? List.of()
+                : orderDishMapper.selectList(Wrappers.<MealOrderDish>lambdaQuery()
+                .in(MealOrderDish::getOrderId, orderIds)
+                .eq(MealOrderDish::getIsReplaced, 0));
+        int dishCount = dishes.size();
+
+        Set<Long> dishIds = dishes.stream().map(MealOrderDish::getDishId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, Dish> dishMap = dishIds.isEmpty() ? Map.of()
                 : dishMapper.selectByIds(dishIds).stream()
@@ -58,8 +76,8 @@ public class DailySummaryService {
         int veggieSum = 0;
         int veggieN = 0;
         int fried = 0;
-        for (CookSession s : sessions) {
-            Dish d = dishMap.get(s.getDishId());
+        for (MealOrderDish od : dishes) {
+            Dish d = dishMap.get(od.getDishId());
             if (d == null) {
                 continue;
             }
@@ -78,13 +96,14 @@ public class DailySummaryService {
                 .eq(DailySummary::getStatDate, date)
                 .last("LIMIT 1"));
 
-        int streak = dishCount == 0 ? 0 : calcStreak(familyId, date);
+        int streak = mealCount == 0 ? 0 : calcStreak(familyId, date);
 
         if (existing == null) {
             DailySummary row = new DailySummary();
             row.setFamilyId(familyId);
             row.setStatDate(date);
             row.setTotalSeconds(totalSeconds);
+            row.setMealCount(mealCount);
             row.setDishCount(dishCount);
             row.setVeggieLevel(veggieLevel);
             row.setFriedCount(fried);
@@ -92,6 +111,7 @@ public class DailySummaryService {
             summaryMapper.insert(row);
         } else {
             existing.setTotalSeconds(totalSeconds);
+            existing.setMealCount(mealCount);
             existing.setDishCount(dishCount);
             existing.setVeggieLevel(veggieLevel);
             existing.setFriedCount(fried);
@@ -112,7 +132,10 @@ public class DailySummaryService {
             if (!expect.equals(s.getStatDate())) {
                 break;
             }
-            if (s.getDishCount() == null || s.getDishCount() == 0) {
+            // 老行的 meal_count 是迁移回填的，dish_count 也可能为 0；两个都为 0 才算没做饭
+            boolean cooked = (s.getMealCount() != null && s.getMealCount() > 0)
+                    || (s.getDishCount() != null && s.getDishCount() > 0);
+            if (!cooked) {
                 break;
             }
             streak++;

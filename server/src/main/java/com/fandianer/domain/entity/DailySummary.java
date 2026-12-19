@@ -29,6 +29,9 @@ public class DailySummary implements Serializable {
 
     private Integer dishCount;
 
+    /** 当天做了几顿。计时是顿级的，平均一顿拿它当分母 */
+    private Integer mealCount;
+
     /** 当日蔬菜等级均值 */
     private Integer veggieLevel;
 

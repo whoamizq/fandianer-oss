@@ -41,16 +41,16 @@
         >{{ line }}</text>
       </view>
 
-      <!-- 进步 -->
+      <!-- 最常做的那道 -->
       <view v-if="week.topDish" class="card card--flat">
         <text class="card__tag">最常做</text>
         <view class="top">
           <text class="top__name">{{ week.topDish.name }}</text>
           <text class="top__times">这周做了 {{ week.topDish.count }} 次</text>
         </view>
-        <view class="progress">
-          <text class="progress__big">{{ improveText }}</text>
-          <text class="progress__sub">{{ improveSub }}</text>
+        <view v-if="week.avgMinutes > 0" class="progress">
+          <text class="progress__big">平均 {{ week.avgMinutes }} 分钟一顿</text>
+          <text class="progress__sub">仅统计实际计时的餐次</text>
         </view>
       </view>
 
@@ -107,20 +107,6 @@ const weekTitle = computed(() => {
 })
 
 const rangeText = computed(() => `${md(weekStart.value)} – ${md(shift(weekStart.value, 6))}`)
-
-const improveText = computed(() => {
-  const v = week.value && week.value.improveMinutes
-  if (v === null || v === undefined) return '还差一次'
-  if (v > 0) return `快了 ${v} 分钟`
-  if (v < 0) return `慢了 ${-v} 分钟`
-  return '和第一次一样'
-})
-
-const improveSub = computed(() => {
-  const v = week.value && week.value.improveMinutes
-  if (v === null || v === undefined) return '这道菜才做过一次，下次就能比了'
-  return '和第一次做它相比'
-})
 
 onLoad((q) => {
   if (q.weekStart) weekStart.value = mondayOf(q.weekStart)

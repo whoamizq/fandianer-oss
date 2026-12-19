@@ -34,6 +34,9 @@ public class MealOrderDish implements Serializable {
 
     private String ratingNote;
 
+    /** 这道菜炒好的时刻。顿级计时之后只当进度标记，不参与计时 */
+    private LocalDateTime doneTime;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 

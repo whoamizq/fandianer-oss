@@ -84,11 +84,12 @@ public class DishController {
         return Result.ok();
     }
 
-    @Operation(summary = "今日推荐", description = "规则版：带饭友好度加分，近期做过的重罚")
+    @Operation(summary = "今日推荐", description = "规则版：带饭友好度加分，近期做过的重罚；exclude 传已经看过的 id，用来换一批")
     @GetMapping("/recommend")
     public Result<List<DishItemVO>> recommend(
             @RequestParam(defaultValue = "3") int limit,
-            @RequestParam(required = false) Integer mealType) {
-        return Result.ok(dishService.recommend(limit, mealType));
+            @RequestParam(required = false) Integer mealType,
+            @RequestParam(required = false) String exclude) {
+        return Result.ok(dishService.recommend(limit, mealType, exclude));
     }
 }

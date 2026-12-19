@@ -194,7 +194,7 @@ public class DishService {
                 })
                 .toList();
 
-        LocalDateTime lastCook = dishMapper.selectLastCookTime(id);
+        LocalDateTime lastCook = dishMapper.selectLastCookTime(familyId, id);
 
         return new DishVO(
                 dish.getId(), dish.getName(),
@@ -209,11 +209,17 @@ public class DishService {
                 items);
     }
 
+    public List<DishItemVO> recommend(int limit, Integer mealType) {
+        return recommend(limit, mealType, null);
+    }
+
     /**
      * 今日推荐。规则版，不上 AI。
      * 推荐评分：带饭友好度加分，近 3 天 / 7 天内做过的重罚。
+     *
+     * @param exclude 逗号分隔的已展示菜品 ID，同时排除可见范围内的同名菜品。
      */
-    public List<DishItemVO> recommend(int limit, Integer mealType) {
+    public List<DishItemVO> recommend(int limit, Integer mealType, String exclude) {
         Long familyId = familyContext.familyId();
         Family family = familyMapper.selectById(familyId);
         if (family == null) {
@@ -223,6 +229,12 @@ public class DishService {
         List<Dish> all = dishMapper.selectList(Wrappers.<Dish>lambdaQuery()
                 .in(Dish::getFamilyId, FamilyContext.TEMPLATE_FAMILY_ID, familyId)
                 .eq(Dish::getStatus, 1));
+
+        Set<Long> excludeIds = parseIds(exclude);
+        Set<String> excludeNames = all.stream()
+                .filter(d -> excludeIds.contains(d.getId()))
+                .map(this::nameKeyOf)
+                .collect(Collectors.toSet());
 
         // 忌口是硬约束，命中直接剔除。家里和我自己的都算
         Set<Long> blocked = blockedDishIds(family, all);
@@ -236,6 +248,8 @@ public class DishService {
 
         List<Dish> candidates = all.stream()
                 .filter(d -> !blocked.contains(d.getId()))
+                .filter(d -> !excludeIds.contains(d.getId()))
+                .filter(d -> !excludeNames.contains(nameKeyOf(d)))
                 .filter(d -> d.getSpicyLevel() == null || d.getSpicyLevel() <= spicyLimit)
                 .filter(d -> mealBit == 0 || ((d.getMealTimeMask() == null ? 6 : d.getMealTimeMask()) & mealBit) != 0)
                 .toList();
@@ -247,12 +261,38 @@ public class DishService {
                     int byScore = Double.compare(score(b, recent7, recent3), score(a, recent7, recent3));
                     return byScore != 0 ? byScore : Boolean.compare(isTemplate(a), isTemplate(b));
                 })
-                .forEach(d -> byName.putIfAbsent(d.getName().trim(), d));
+                .forEach(d -> byName.putIfAbsent(nameKeyOf(d), d));
 
         return byName.values().stream()
                 .limit(Math.max(1, limit))
                 .map(this::toItem)
                 .toList();
+    }
+
+    /** 同名判断用的小写去空格键；没名字的用 id 兜底，免得都挤进同一个 key */
+    private String nameKeyOf(Dish d) {
+        String n = d.getName();
+        return n == null || n.isBlank() ? "#" + d.getId() : n.trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** "1,2,3" → {1,2,3}，脏值直接跳过，不让一个错参数整页报错 */
+    private Set<Long> parseIds(String raw) {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (raw == null || raw.isBlank()) {
+            return ids;
+        }
+        for (String part : raw.split(",")) {
+            String s = part.trim();
+            if (s.isEmpty()) continue;
+            try {
+                ids.add(Long.parseLong(s));
+            } catch (NumberFormatException ignored) {
+                // 忽略脏值
+            }
+            // 防止有人拼上千个 id 把 SQL 参数撑爆
+            if (ids.size() >= 200) break;
+        }
+        return ids;
     }
 
     private double score(Dish d, Map<Long, Integer> recent7, Map<Long, Integer> recent3) {

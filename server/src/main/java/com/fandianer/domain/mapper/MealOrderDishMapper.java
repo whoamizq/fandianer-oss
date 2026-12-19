@@ -20,12 +20,13 @@ public interface MealOrderDishMapper extends BaseMapper<MealOrderDish> {
             <script>
             SELECT od.id AS orderDishId, od.order_id AS orderId, od.dish_id AS dishId,
                    od.sort_no AS sortNo, od.is_replaced AS isReplaced, od.rating AS rating, od.rating_note AS ratingNote,
+                   od.done_time AS doneTime,
                    d.name AS dishName, d.cover_url AS coverUrl, d.lunch_score AS lunchScore,
                    d.spicy_level AS spicyLevel, d.estimate_minutes AS estimateMinutes,
-                   s.id AS sessionId, s.status AS sessionStatus, s.total_seconds AS sessionSeconds
+                   s.id AS sessionId, s.status AS sessionStatus
             FROM meal_order_dish od
             LEFT JOIN dish d ON d.id = od.dish_id
-            LEFT JOIN cook_session s ON s.order_dish_id = od.id
+            LEFT JOIN cook_session s ON s.order_id = od.order_id
             WHERE od.order_id IN
             <foreach collection="orderIds" item="id" open="(" separator="," close=")">#{id}</foreach>
             ORDER BY od.order_id, od.sort_no, od.id
